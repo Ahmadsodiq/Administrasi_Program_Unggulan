@@ -1,0 +1,131 @@
+# Administrasi Unggulan Sore
+
+Web app pengelolaan kegiatan sore MTs Al Qodiri I Jember. Aplikasi ini berdiri sendiri dan terpisah dari Administrasi Madrasah pagi.
+
+Stack: React + Vite + Tailwind CSS + TypeScript, Hono di Cloudflare Workers, database Cloudflare D1. Satu Worker melayani tampilan dan API `/api` di alamat yang sama.
+
+Tahap ini adalah **tahap fondasi**: setup admin pertama, login, peran Admin/Pengelola/Ustadz, dashboard hitungan data, Pengaturan profil aplikasi, saklar aktif/nonaktif menu dan fitur, serta manajemen pengguna. Menu Data Siswa, Data Ustadz/Guru, Kelas/Kelompok & Mapel, Jadwal, Absensi, Nilai, dan Persuratan sudah tampil di sidebar sebagai halaman penanda dan diisi lengkap pada tahap berikutnya.
+
+## Cara pasang
+
+Ikuti urutan ini satu-satu. Jangan loncat, terutama bagian database dan secret.
+
+### 1. Buat repo GitHub
+
+1. Di GitHub, buat repository baru bernama `administrasi-unggulan-sore`.
+2. Disarankan pilih **Private**.
+3. Upload semua file proyek ini ke repo tersebut **satu-satu dengan struktur folder yang sama persis**. Folder yang harus ada di repo: `migrations/`, `src/`, `src/lib/`, `src/pages/`, dan `src/worker/`.
+4. File yang diupload: `package.json`, `package-lock.json`, `vite.config.ts`, `tsconfig.json`, `index.html`, `wrangler.jsonc`, `.gitignore`, `README.md`, `migrations/0001_fondasi.sql`, `src/main.tsx`, `src/App.tsx`, `src/index.css`, `src/vite-env.d.ts`, `src/lib/api.ts`, `src/pages/Dashboard.tsx`, `src/pages/Pengaturan.tsx`, `src/pages/Placeholder.tsx`, dan `src/worker/index.ts`.
+5. Folder `node_modules/` dan `dist/` **tidak** diupload. Keduanya dibuat otomatis saat build di Cloudflare.
+
+### 2. Buat database D1
+
+1. Masuk ke dashboard Cloudflare.
+2. Buka **Workers & Pages**, lalu menu **D1**.
+3. Klik **Create database**.
+4. Nama database isi persis: `administrasi-unggulan-sore-db`.
+5. Setelah database jadi, salin **Database ID**-nya. Database ID ini bukan password, tetapi tetap simpan baik-baik.
+
+### 3. Ganti database_id di wrangler.jsonc
+
+1. Di repo GitHub, buka file `wrangler.jsonc`.
+2. Cari tulisan `GANTI_DENGAN_DATABASE_ID_D1_ANDA`.
+3. Ganti tulisan itu dengan Database ID dari langkah 2. Tanda kutipnya jangan dihapus.
+4. Commit perubahan tersebut.
+
+Tanpa langkah ini aplikasi tidak dapat terhubung ke database D1 yang benar.
+
+### 4. Jalankan SQL migrasi di D1 Console
+
+1. Di Cloudflare, buka database `administrasi-unggulan-sore-db`.
+2. Buka tab **Console**.
+3. Buka file `migrations/0001_fondasi.sql`, salin **seluruh isinya**, tempel ke Console, lalu klik **Execute**.
+4. File SQL ini sengaja berupa SQL polos tanpa komentar karena D1 Console menolak komentar dan perintah selain SQL. Jangan menambahkan komentar atau perintah wrangler ke dalamnya.
+5. Migrasi ini membuat tabel pengguna, pengaturan, kelas, mapel, ustadz, dan siswa yang masih kosong. Tidak ada password apa pun di dalam SQL.
+
+### 5. Hubungkan Worker ke repo GitHub
+
+1. Di Cloudflare, buka **Workers & Pages**.
+2. Klik **Create**, lalu pilih cara membuat Worker dari repository GitHub / **Import a repository** (nama menu dapat sedikit berbeda mengikuti tampilan Cloudflare).
+3. Hubungkan akun GitHub bila diminta, lalu pilih repo `administrasi-unggulan-sore`.
+4. Nama Worker isi persis: `administrasi-unggulan-sore`.
+5. Root directory biarkan `/` atau kosong.
+6. Build command isi: `npm run build`
+7. Deploy command isi: `npx wrangler deploy`
+8. Simpan, tetapi **jangan deploy dulu sebelum langkah 6 selesai** bila Cloudflare memberi pilihan untuk menunda. Bila deploy pertama terlanjur jalan sebelum secret diisi, tidak apa-apa: isi secret pada langkah 6, lalu deploy ulang.
+
+### 6. Isi JWT_SECRET sebagai Secret
+
+1. Buka Worker `administrasi-unggulan-sore`.
+2. Masuk ke **Settings**, lalu **Variables and Secrets**.
+3. Klik **Add**.
+4. Type pilih **Secret**. Jangan pilih Variable, karena Variable biasa dapat tertimpa atau hilang saat deploy berikutnya, sedangkan Secret tetap tersimpan.
+5. Nama isi persis: `JWT_SECRET`
+6. Nilai isi kalimat acak yang panjang, minimal 16 karakter. Contoh bentuknya: gabungan beberapa kata acak dan angka yang hanya Anda yang tahu. Jangan memakai password akun lain, jangan menuliskannya di kode, GitHub, atau chat.
+7. Simpan.
+
+`JWT_SECRET` dipakai untuk menandatangani cookie sesi login. Bila secret ini diganti, semua pengguna harus masuk kembali.
+
+### 7. Deploy
+
+1. Jalankan deploy dari Cloudflare, atau push/commit perubahan kecil ke repo GitHub agar build otomatis berjalan.
+2. Tunggu sampai status build dan deploy berhasil.
+3. Buka alamat Worker yang diberikan Cloudflare, biasanya berbentuk `https://administrasi-unggulan-sore.<subdomain-anda>.workers.dev`.
+
+### 8. Buat akun admin pertama
+
+1. Saat alamat aplikasi pertama kali dibuka dan tabel pengguna masih kosong, halaman **Setup awal** akan muncul.
+2. Isi nama admin, username, dan password minimal 8 karakter, lalu ulangi passwordnya.
+3. Klik **Buat akun admin & masuk**.
+4. Setelah akun admin dibuat, halaman setup awal terkunci selamanya. Pengguna Pengelola dan Ustadz ditambahkan dari menu **Pengaturan → Manajemen pengguna**.
+
+Setelah masuk, periksa menu **Pengaturan**: sesuaikan nama aplikasi, nama madrasah, tahun ajaran, semester, dan saklar menu/fitur. Dashboard dan Pengaturan selalu aktif agar admin tidak terkunci.
+
+## Bila ada kendala
+
+- **Halaman setup awal tidak muncul dan langsung meminta login:** akun pengguna sudah pernah dibuat. Masuk dengan akun admin tersebut.
+- **Pesan database belum siap:** migrasi `migrations/0001_fondasi.sql` belum dijalankan di D1 Console, atau `database_id` di `wrangler.jsonc` belum diganti.
+- **Pesan JWT_SECRET belum diisi:** tambahkan `JWT_SECRET` sebagai **Secret** di Settings Worker, lalu deploy ulang.
+- **Menu tidak terlihat:** menu sedang dimatikan dari Pengaturan, atau peran akun memang tidak berhak membuka menu itu. Pengaturan hanya untuk Admin.
+- **Build gagal karena file tidak ditemukan:** periksa struktur folder di GitHub. File `src/worker/index.ts`, `src/App.tsx`, dan `index.html` harus berada persis di tempatnya.
+
+## Struktur proyek
+
+```text
+administrasi-unggulan-sore/
+├── index.html
+├── package.json
+├── package-lock.json
+├── tsconfig.json
+├── vite.config.ts
+├── wrangler.jsonc
+├── migrations/
+│   └── 0001_fondasi.sql
+└── src/
+    ├── main.tsx
+    ├── App.tsx
+    ├── index.css
+    ├── vite-env.d.ts
+    ├── lib/
+    │   └── api.ts
+    ├── pages/
+    │   ├── Dashboard.tsx
+    │   ├── Pengaturan.tsx
+    │   └── Placeholder.tsx
+    └── worker/
+        └── index.ts
+```
+
+## Perintah lokal (opsional)
+
+Perintah ini hanya untuk pengujian di komputer, bukan langkah wajib dari MatePad:
+
+```bash
+npm install
+npm run typecheck
+npm run build
+npx wrangler d1 migrations apply administrasi-unggulan-sore-db --local
+npx wrangler dev
+```
+
+Untuk pengujian lokal, `JWT_SECRET` dapat diisi lewat file `.dev.vars` yang tidak boleh di-commit ke GitHub.

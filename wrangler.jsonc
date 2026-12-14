@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*"
+    ]
+  },
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "GANTI_DENGAN_DATABASE_ID_D1_ANDA",
+      "database_name": "administrasi-unggulan-sore-db",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "main": "src/worker/index.ts",
+  "name": "administrasi-unggulan-sore",
+  "observability": {
+    "enabled": true
+  }
+}
