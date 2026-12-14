@@ -1,1 +1,32 @@
-{"name":"administrasi-unggulan-sore","private":true,"scripts":{"build":"vite build","deploy":"wrangler deploy","dev":"vite","dev:worker":"wrangler dev","typecheck":"tsc --noEmit"},"type":"module","version":"0.1.0","dependencies":{"hono":"5.0.2","react":"19.3.1","react-dom":"19.3.1"},"devDependencies":{"@cloudflare/workers-types":"5.20261211.1","@tailwindcss/vite":"4.3.5","@types/react":"19.3.3","@types/react-dom":"19.3.0","@vitejs/plugin-react":"6.3.1","tailwindcss":"4.3.5","typescript":"7.0.2","vite":"8.4.2","wrangler":"4.173.1"}}
+{
+  "name": "administrasi-unggulan-sore",
+  "private": true,
+  "scripts": {
+    "build": "vite build",
+    "deploy": "wrangler deploy",
+    "dev": "vite",
+    "dev:worker": "wrangler dev",
+    "typecheck": "tsc --noEmit"
+  },
+  "type": "module",
+  "version": "0.1.0",
+  "dependencies": {
+    "hono": "5.0.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261211.1",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "wrangler": "4.173.1"
+  },
+  "overrides": {
+    "@types/node": "26.6.12"
+  }
+}
