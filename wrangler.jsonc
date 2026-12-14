@@ -18,7 +18,7 @@
     }
   ],
   "main": "src/worker/index.ts",
-  "name": "administrasi-unggulan-sore",
+  "name": "administrasi-program-unggulan",
   "observability": {
     "enabled": true
   }
