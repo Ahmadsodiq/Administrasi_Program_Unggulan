@@ -12,7 +12,7 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_id": "GANTI_DENGAN_DATABASE_ID_D1_ANDA",
+      "database_id": "9f5bc89a-6169-47a0-aa40-f90ed4eb1bff",
       "database_name": "administrasi-unggulan-sore-db",
       "migrations_dir": "migrations"
     }
