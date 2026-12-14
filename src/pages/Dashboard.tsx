@@ -55,8 +55,8 @@ export default function Dashboard({ user, pengaturan, saklar }: Props) {
           </p>
           <h2 className="mt-1 text-2xl font-bold">Assalamu'alaikum, {user.nama}</h2>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-gray-300">
-            Fondasi {pengaturan.nama_aplikasi} sudah berjalan. Data masih kosong dan siap
-            diisi bertahap mulai dari data master, siswa, dan ustadz pada tahap berikutnya.
+            {pengaturan.nama_aplikasi} sudah berjalan. Data master, siswa, dan ustadz dapat
+            diisi dari menu Data, lengkap dengan import dan export Excel.
           </p>
         </div>
       </section>
@@ -84,7 +84,7 @@ export default function Dashboard({ user, pengaturan, saklar }: Props) {
 
       <section className="grid gap-3 md:grid-cols-2">
         <article className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
-          <h3 className="font-semibold text-gray-900">Status fondasi</h3>
+          <h3 className="font-semibold text-gray-900">Status aplikasi</h3>
           <ul className="mt-3 space-y-2 text-sm leading-6 text-gray-600">
             <li>Login dan hak akses peran sudah aktif.</li>
             <li>{menuAktif} menu dalam keadaan aktif.</li>
@@ -95,8 +95,8 @@ export default function Dashboard({ user, pengaturan, saklar }: Props) {
         <article className="rounded-2xl border border-yellow-200 bg-yellow-50 p-5 shadow-sm">
           <h3 className="font-semibold text-gray-900">Tahap berikutnya</h3>
           <p className="mt-3 text-sm leading-6 text-gray-700">
-            Setelah fondasi ini dicek, tahap data master akan mengisi Kelas/Kelompok,
-            Mapel/Program, Data Siswa, dan Data Ustadz lengkap dengan import Excel.
+            Tahap berikutnya adalah Jadwal dan Absensi siswa serta ustadz, memakai
+            data master yang sudah diisi pada tahap ini.
           </p>
         </article>
       </section>

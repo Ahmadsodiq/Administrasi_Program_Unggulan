@@ -4,6 +4,9 @@ import { api, ROLE_LABEL } from "./lib/api";
 import type { MenuKey, Role, StatusAplikasi, User } from "./lib/api";
 
 const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Siswa = lazy(() => import("./pages/Siswa"));
+const Ustadz = lazy(() => import("./pages/Ustadz"));
+const Master = lazy(() => import("./pages/Master"));
 const Pengaturan = lazy(() => import("./pages/Pengaturan"));
 const Placeholder = lazy(() => import("./pages/Placeholder"));
 
@@ -25,27 +28,18 @@ const MENU: MenuItem[] = [
     label: "Data Siswa",
     grup: "Data",
     roles: SEMUA_PERAN,
-    keterangan:
-      "Peserta program unggulan sore: tambah, ubah, cari, import Excel, export Excel, dan cetak daftar siswa.",
-    tahap: "Tahap 2 · Data master",
   },
   {
     key: "ustadz",
     label: "Data Ustadz/Guru",
     grup: "Data",
     roles: ["admin", "pengelola"],
-    keterangan:
-      "Pengajar program sore beserta mata pelajaran atau program yang diampu, lengkap dengan import dan export Excel.",
-    tahap: "Tahap 2 · Data master",
   },
   {
     key: "master",
     label: "Kelas/Kelompok & Mapel",
     grup: "Data",
     roles: ["admin", "pengelola"],
-    keterangan:
-      "Data master kelas atau kelompok belajar dan mata pelajaran/program, supaya formulir berikutnya tinggal memilih dari dropdown.",
-    tahap: "Tahap 2 · Data master",
   },
   {
     key: "jadwal",
@@ -595,6 +589,16 @@ export default function App() {
                 pengaturan={status.pengaturan}
                 saklar={status.saklar}
               />
+            ) : menuAktif === "siswa" ? (
+              <Siswa
+                user={user}
+                pengaturan={status.pengaturan}
+                saklar={status.saklar}
+              />
+            ) : menuAktif === "ustadz" && user.role !== "ustadz" ? (
+              <Ustadz pengaturan={status.pengaturan} saklar={status.saklar} />
+            ) : menuAktif === "master" && user.role !== "ustadz" ? (
+              <Master />
             ) : menuAktif === "pengaturan" && user.role === "admin" ? (
               <Pengaturan
                 pengaturanAwal={status.pengaturan}

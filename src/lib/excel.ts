@@ -1,0 +1,269 @@
+import type { Siswa, Ustadz } from "./api";
+
+// Library Excel dimuat malas (dynamic import) agar bundle utama tetap ringan.
+async function muatXlsx() {
+  return import("xlsx");
+}
+
+export const KOLOM_SISWA = [
+  "NIS",
+  "NISN",
+  "Nama Siswa",
+  "Jenis Kelamin",
+  "Kelas/Kelompok",
+  "Tempat Lahir",
+  "Tanggal Lahir",
+  "Nama Orang Tua",
+  "No HP Orang Tua",
+  "Alamat",
+  "Tahun Ajaran",
+  "Aktif",
+];
+
+export const KOLOM_USTADZ = [
+  "Nama Ustadz/Guru",
+  "NIP/NUPTK",
+  "Jenis Kelamin",
+  "No HP",
+  "Email",
+  "Mapel/Program",
+  "Aktif",
+];
+
+function unduhBerkas(blob: Blob, namaFile: string) {
+  const url = URL.createObjectURL(blob);
+  const tautan = document.createElement("a");
+  tautan.href = url;
+  tautan.download = namaFile;
+  tautan.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function buatBuku(
+  namaLembar: string,
+  kolom: string[],
+  baris: Array<Array<string | number>>,
+  petunjuk: string[],
+): Promise<Blob> {
+  const XLSX = await muatXlsx();
+  const buku = XLSX.utils.book_new();
+  const lembar = XLSX.utils.aoa_to_sheet([kolom, ...baris]);
+  lembar["!cols"] = kolom.map((judul) => ({
+    wch: Math.max(14, Math.min(30, judul.length + 6)),
+  }));
+  XLSX.utils.book_append_sheet(buku, lembar, namaLembar);
+  if (petunjuk.length > 0) {
+    const lembarPetunjuk = XLSX.utils.aoa_to_sheet(
+      petunjuk.map((teks) => [teks]),
+    );
+    lembarPetunjuk["!cols"] = [{ wch: 110 }];
+    XLSX.utils.book_append_sheet(buku, lembarPetunjuk, "Petunjuk");
+  }
+  const data = XLSX.write(buku, { bookType: "xlsx", type: "array" }) as ArrayBuffer;
+  return new Blob([data], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+}
+
+export async function unduhTemplateSiswa() {
+  const blob = await buatBuku(
+    "Data Siswa",
+    KOLOM_SISWA,
+    [
+      [
+        "1001",
+        "0012345678",
+        "Contoh Nama Siswa",
+        "L",
+        "7A Unggulan",
+        "Jember",
+        "2012-05-17",
+        "Nama Ayah/Ibu",
+        "081234567890",
+        "Alamat rumah",
+        "2026/2027",
+        "Ya",
+      ],
+    ],
+    [
+      "PETUNJUK IMPORT DATA SISWA — Administrasi Unggulan Sore",
+      "",
+      "1. Isi data mulai baris ke-2 pada lembar Data Siswa. Baris contoh boleh dihapus atau ditimpa.",
+      "2. Kolom yang wajib hanya Nama Siswa. Kolom lain boleh kosong.",
+      "3. Jenis Kelamin isi L (laki-laki) atau P (perempuan).",
+      "4. Kelas/Kelompok harus sama persis dengan nama kelas di menu Kelas/Kelompok & Mapel. Bila kelas belum dibuat, baris itu ditandai bermasalah saat pratinjau. Kolom ini boleh dikosongkan.",
+      "5. Tanggal Lahir berformat YYYY-MM-DD, contoh 2012-05-17.",
+      "6. NIS dan NISN dipakai sebagai kunci: bila NIS/NISN sudah ada, data siswa lama diperbarui; bila belum ada, siswa baru ditambahkan. NIS/NISN yang sama tidak boleh muncul dua kali dalam satu file.",
+      "7. Aktif isi Ya atau Tidak. Kosong dianggap Ya.",
+      "8. NIS, NISN, dan nomor HP sebaiknya diformat sebagai Teks di Excel agar angka nol di depan tidak hilang.",
+      "9. Setelah file dipilih di aplikasi, periksa pratinjau dulu. Baris bermasalah ditandai dan tidak ikut diimport.",
+    ],
+  );
+  unduhBerkas(blob, "template-import-siswa.xlsx");
+}
+
+export async function unduhTemplateUstadz() {
+  const blob = await buatBuku(
+    "Data Ustadz",
+    KOLOM_USTADZ,
+    [
+      [
+        "Contoh Nama Ustadz",
+        "198001012005011001",
+        "L",
+        "081234567890",
+        "ustadz@contoh.id",
+        "Tahfidz",
+        "Ya",
+      ],
+    ],
+    [
+      "PETUNJUK IMPORT DATA USTADZ/GURU — Administrasi Unggulan Sore",
+      "",
+      "1. Isi data mulai baris ke-2 pada lembar Data Ustadz. Baris contoh boleh dihapus atau ditimpa.",
+      "2. Kolom yang wajib hanya Nama Ustadz/Guru. Kolom lain boleh kosong.",
+      "3. Jenis Kelamin isi L (laki-laki) atau P (perempuan).",
+      "4. Mapel/Program harus sama persis dengan nama mapel di menu Kelas/Kelompok & Mapel. Bila mapel belum dibuat, baris itu ditandai bermasalah saat pratinjau. Kolom ini boleh dikosongkan.",
+      "5. NIP/NUPTK dipakai sebagai kunci: bila sudah ada, data lama diperbarui. Bila NIP/NUPTK kosong, nama yang sama persis dianggap data yang sama dan diperbarui.",
+      "6. Aktif isi Ya atau Tidak. Kosong dianggap Ya.",
+      "7. NIP/NUPTK dan nomor HP sebaiknya diformat sebagai Teks di Excel agar angka nol di depan tidak hilang.",
+      "8. Setelah file dipilih di aplikasi, periksa pratinjau dulu. Baris bermasalah ditandai dan tidak ikut diimport.",
+    ],
+  );
+  unduhBerkas(blob, "template-import-ustadz.xlsx");
+}
+
+export async function exportSiswa(siswa: Siswa[]) {
+  const blob = await buatBuku(
+    "Data Siswa",
+    KOLOM_SISWA,
+    siswa.map((s) => [
+      s.nis ?? "",
+      s.nisn ?? "",
+      s.nama,
+      s.jenis_kelamin ?? "",
+      s.kelas_nama ?? "",
+      s.tempat_lahir ?? "",
+      s.tanggal_lahir ?? "",
+      s.nama_orang_tua ?? "",
+      s.no_hp_orang_tua ?? "",
+      s.alamat ?? "",
+      s.tahun_ajaran ?? "",
+      s.aktif ? "Ya" : "Tidak",
+    ]),
+    [],
+  );
+  unduhBerkas(blob, "data-siswa-unggulan-sore.xlsx");
+}
+
+export async function exportUstadz(ustadz: Ustadz[]) {
+  const blob = await buatBuku(
+    "Data Ustadz",
+    KOLOM_USTADZ,
+    ustadz.map((u) => [
+      u.nama,
+      u.nip_nuptk ?? "",
+      u.jenis_kelamin ?? "",
+      u.no_hp ?? "",
+      u.email ?? "",
+      u.mapel_nama ?? "",
+      u.aktif ? "Ya" : "Tidak",
+    ]),
+    [],
+  );
+  unduhBerkas(blob, "data-ustadz-unggulan-sore.xlsx");
+}
+
+const PETA_KOLOM: Record<string, string> = {
+  nis: "nis",
+  nisn: "nisn",
+  "nama siswa": "nama",
+  nama: "nama",
+  "nama ustadz/guru": "nama",
+  "nama ustadz": "nama",
+  "nama guru": "nama",
+  "jenis kelamin": "jenis_kelamin",
+  jk: "jenis_kelamin",
+  "kelas/kelompok": "kelas_nama",
+  kelas: "kelas_nama",
+  kelompok: "kelas_nama",
+  "tempat lahir": "tempat_lahir",
+  "tanggal lahir": "tanggal_lahir",
+  "nama orang tua": "nama_orang_tua",
+  "no hp orang tua": "no_hp_orang_tua",
+  "no. hp orang tua": "no_hp_orang_tua",
+  alamat: "alamat",
+  "tahun ajaran": "tahun_ajaran",
+  aktif: "aktif",
+  "nip/nuptk": "nip_nuptk",
+  nip: "nip_nuptk",
+  nuptk: "nip_nuptk",
+  "no hp": "no_hp",
+  "no. hp": "no_hp",
+  email: "email",
+  "mapel/program": "mapel_nama",
+  mapel: "mapel_nama",
+  program: "mapel_nama",
+};
+
+function nilaiKeTeks(nilai: unknown): string {
+  if (nilai === null || nilai === undefined) return "";
+  if (nilai instanceof Date) {
+    const tahun = nilai.getFullYear();
+    const bulan = String(nilai.getMonth() + 1).padStart(2, "0");
+    const tanggal = String(nilai.getDate()).padStart(2, "0");
+    return `${tahun}-${bulan}-${tanggal}`;
+  }
+  if (typeof nilai === "number") {
+    return Number.isInteger(nilai) ? String(nilai) : String(nilai).replace(".", ",");
+  }
+  return String(nilai).trim();
+}
+
+export type BarisExcel = Record<string, string | number> & { baris: number };
+
+export async function bacaFileExcel(file: File): Promise<BarisExcel[]> {
+  const XLSX = await muatXlsx();
+  const data = await file.arrayBuffer();
+  const buku = XLSX.read(data, { type: "array", cellDates: true });
+  const namaLembar =
+    buku.SheetNames.find((nama) => nama.trim().toLowerCase() !== "petunjuk") ??
+    buku.SheetNames[0];
+  if (!namaLembar) throw new Error("File Excel tidak memiliki lembar data.");
+  const lembar = buku.Sheets[namaLembar];
+  const tabel = XLSX.utils.sheet_to_json<unknown[]>(lembar, {
+    header: 1,
+    defval: "",
+    raw: true,
+  });
+  if (tabel.length < 2) {
+    throw new Error("File Excel hanya berisi judul kolom, belum ada baris data.");
+  }
+  const judul = (tabel[0] as unknown[]).map((sel) =>
+    nilaiKeTeks(sel).toLowerCase().replace(/\s+/g, " "),
+  );
+  const kunciKolom = judul.map((judulKolom) => PETA_KOLOM[judulKolom] ?? null);
+  if (!kunciKolom.includes("nama")) {
+    throw new Error(
+      "Kolom nama tidak ditemukan. Gunakan template import yang disediakan aplikasi.",
+    );
+  }
+  const hasil: BarisExcel[] = [];
+  for (let i = 1; i < tabel.length; i += 1) {
+    const barisMentah = tabel[i] as unknown[];
+    const baris: BarisExcel = { baris: i + 1 };
+    let adaIsi = false;
+    kunciKolom.forEach((kunci, kolom) => {
+      if (!kunci) return;
+      const teks = nilaiKeTeks(barisMentah[kolom]);
+      if (teks) adaIsi = true;
+      baris[kunci] = teks;
+    });
+    if (adaIsi) hasil.push(baris);
+  }
+  if (hasil.length === 0) throw new Error("Tidak ada baris data yang dapat dibaca.");
+  if (hasil.length > 1000) {
+    throw new Error("Data lebih dari 1000 baris. Bagi file menjadi beberapa bagian.");
+  }
+  return hasil;
+}

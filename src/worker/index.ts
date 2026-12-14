@@ -732,6 +732,1182 @@ app.post(
   },
 );
 
+// ===== Tahap 2: data master, siswa, ustadz, Excel =====
+
+const PERAN_TULIS: Role[] = ["admin", "pengelola"];
+
+function requireFitur(fitur: FiturKey, label: string) {
+  return async (c: Context<{ Bindings: Env; Variables: Variables }>, next: Next) => {
+    const pengaturan = await readPengaturan(c.env.DB);
+    if (!parseSaklarFitur(pengaturan.saklar_fitur)[fitur]) {
+      return c.json(
+        {
+          ok: false,
+          message: `Fitur ${label} sedang dinonaktifkan di Pengaturan. Hubungi admin untuk mengaktifkannya.`,
+        },
+        403,
+      );
+    }
+    await next();
+  };
+}
+
+function teksWajib(value: unknown, maks = 160): string {
+  return typeof value === "string" ? value.trim().slice(0, maks) : "";
+}
+
+function teksOpsional(value: unknown, maks = 300): string | null {
+  const teks = teksWajib(value, maks);
+  return teks ? teks : null;
+}
+
+function idOpsional(value: unknown): number | null | undefined {
+  if (value === null || value === undefined || value === "") return null;
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 ? id : undefined;
+}
+
+function aktifDari(value: unknown, bawaan = true): boolean {
+  if (value === undefined || value === null) return bawaan;
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value !== 0;
+  if (typeof value === "string") {
+    const v = value.trim().toLowerCase();
+    if (["ya", "aktif", "true", "1"].includes(v)) return true;
+    if (["tidak", "nonaktif", "false", "0"].includes(v)) return false;
+  }
+  return bawaan;
+}
+
+function jenisKelaminDari(value: unknown): "L" | "P" | null | undefined {
+  const teks = teksWajib(value, 20).toUpperCase();
+  if (!teks) return null;
+  if (teks === "L" || teks === "LAKI-LAKI" || teks === "LAKI LAKI") return "L";
+  if (teks === "P" || teks === "PEREMPUAN") return "P";
+  return undefined;
+}
+
+function tanggalValid(value: string | null): boolean {
+  if (!value) return true;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const tanggal = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(tanggal.getTime()) && tanggal.toISOString().slice(0, 10) === value;
+}
+
+function paginasi(c: Context) {
+  const halaman = Math.max(1, Math.floor(Number(c.req.query("halaman")) || 1));
+  const perHalaman = Math.min(
+    100,
+    Math.max(5, Math.floor(Number(c.req.query("per_halaman")) || 20)),
+  );
+  return { halaman, perHalaman, offset: (halaman - 1) * perHalaman };
+}
+
+function hasilPaginasi(total: number, halaman: number, perHalaman: number) {
+  return {
+    total,
+    halaman,
+    per_halaman: perHalaman,
+    total_halaman: Math.max(1, Math.ceil(total / perHalaman)),
+  };
+}
+
+function saringAktif(c: Context, alias: string): string {
+  const aktif = c.req.query("aktif");
+  if (aktif === "1") return `${alias}.aktif = 1`;
+  if (aktif === "0") return `${alias}.aktif = 0`;
+  return "1 = 1";
+}
+
+type KelasRow = {
+  id: number;
+  nama: string;
+  tingkat: string | null;
+  wali_kelas: string | null;
+  aktif: number;
+  jumlah_siswa?: number;
+};
+
+type MapelRow = {
+  id: number;
+  nama: string;
+  kode: string | null;
+  aktif: number;
+  jumlah_ustadz?: number;
+};
+
+function kelasPublik(row: KelasRow) {
+  return {
+    id: row.id,
+    nama: row.nama,
+    tingkat: row.tingkat,
+    wali_kelas: row.wali_kelas,
+    aktif: row.aktif === 1,
+    jumlah_siswa: row.jumlah_siswa ?? 0,
+  };
+}
+
+function mapelPublik(row: MapelRow) {
+  return {
+    id: row.id,
+    nama: row.nama,
+    kode: row.kode,
+    aktif: row.aktif === 1,
+    jumlah_ustadz: row.jumlah_ustadz ?? 0,
+  };
+}
+
+app.get("/api/kelas", requireAuth, async (c) => {
+  const cari = (c.req.query("cari") ?? "").trim();
+  const where = [saringAktif(c, "k")];
+  const bind: unknown[] = [];
+  if (cari) {
+    where.push("(k.nama LIKE ? OR k.tingkat LIKE ? OR k.wali_kelas LIKE ?)");
+    const pola = `%${cari}%`;
+    bind.push(pola, pola, pola);
+  }
+  const result = await c.env.DB.prepare(
+    `SELECT k.*, (SELECT COUNT(*) FROM siswa s WHERE s.kelas_id = k.id AND s.aktif = 1) AS jumlah_siswa
+     FROM kelas k WHERE ${where.join(" AND ")} ORDER BY k.aktif DESC, k.nama COLLATE NOCASE`,
+  )
+    .bind(...bind)
+    .all<KelasRow>();
+  return c.json({ ok: true, kelas: (result.results ?? []).map(kelasPublik) });
+});
+
+async function simpanKelas(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+  id: number | null,
+) {
+  const body = await readJson(c);
+  const nama = teksWajib(body?.nama, 80);
+  if (nama.length < 2) {
+    return c.json({ ok: false, message: "Nama kelas/kelompok minimal 2 karakter." }, 400);
+  }
+  const duplikat = await c.env.DB.prepare(
+    "SELECT id FROM kelas WHERE nama = ? COLLATE NOCASE AND (? IS NULL OR id <> ?)",
+  )
+    .bind(nama, id, id)
+    .first<{ id: number }>();
+  if (duplikat) {
+    return c.json(
+      { ok: false, message: `Kelas/kelompok "${nama}" sudah ada.` },
+      409,
+    );
+  }
+  const tingkat = teksOpsional(body?.tingkat, 40);
+  const waliKelas = teksOpsional(body?.wali_kelas, 120);
+  const aktif = aktifDari(body?.aktif) ? 1 : 0;
+  let kelasId = id;
+  if (id === null) {
+    const result = await c.env.DB.prepare(
+      "INSERT INTO kelas (nama, tingkat, wali_kelas, aktif) VALUES (?, ?, ?, ?)",
+    )
+      .bind(nama, tingkat, waliKelas, aktif)
+      .run();
+    kelasId = Number(result.meta.last_row_id);
+  } else {
+    const ada = await c.env.DB.prepare("SELECT id FROM kelas WHERE id = ?")
+      .bind(id)
+      .first<{ id: number }>();
+    if (!ada) return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+    await c.env.DB.prepare(
+      "UPDATE kelas SET nama = ?, tingkat = ?, wali_kelas = ?, aktif = ?, updated_at = datetime('now') WHERE id = ?",
+    )
+      .bind(nama, tingkat, waliKelas, aktif, id)
+      .run();
+  }
+  const row = await c.env.DB.prepare(
+    `SELECT k.*, (SELECT COUNT(*) FROM siswa s WHERE s.kelas_id = k.id AND s.aktif = 1) AS jumlah_siswa
+     FROM kelas k WHERE k.id = ?`,
+  )
+    .bind(kelasId)
+    .first<KelasRow>();
+  return c.json(
+    {
+      ok: true,
+      kelas: row ? kelasPublik(row) : null,
+      message: id === null ? "Kelas/kelompok ditambahkan." : "Kelas/kelompok diperbarui.",
+    },
+    id === null ? 201 : 200,
+  );
+}
+
+app.post("/api/kelas", requireAuth, requireRole(...PERAN_TULIS), (c) => simpanKelas(c, null));
+
+app.put("/api/kelas/:id", requireAuth, requireRole(...PERAN_TULIS), (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id < 1) {
+    return c.json({ ok: false, message: "ID kelas tidak valid." }, 400);
+  }
+  return simpanKelas(c, id);
+});
+
+app.delete("/api/kelas/:id", requireAuth, requireRole(...PERAN_TULIS), async (c) => {
+  const id = Number(c.req.param("id"));
+  const ada = await c.env.DB.prepare("SELECT id, nama FROM kelas WHERE id = ?")
+    .bind(id)
+    .first<{ id: number; nama: string }>();
+  if (!ada) return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+  await c.env.DB.prepare("UPDATE siswa SET kelas_id = NULL WHERE kelas_id = ?")
+    .bind(id)
+    .run();
+  await c.env.DB.prepare("DELETE FROM kelas WHERE id = ?").bind(id).run();
+  return c.json({
+    ok: true,
+    message: `Kelas/kelompok "${ada.nama}" dihapus. Siswa di dalamnya kini belum berkelas.`,
+  });
+});
+
+app.get("/api/mapel", requireAuth, requireRole(...PERAN_TULIS), async (c) => {
+  const cari = (c.req.query("cari") ?? "").trim();
+  const where = [saringAktif(c, "m")];
+  const bind: unknown[] = [];
+  if (cari) {
+    where.push("(m.nama LIKE ? OR m.kode LIKE ?)");
+    const pola = `%${cari}%`;
+    bind.push(pola, pola);
+  }
+  const result = await c.env.DB.prepare(
+    `SELECT m.*, (SELECT COUNT(*) FROM ustadz u WHERE u.mapel_id = m.id AND u.aktif = 1) AS jumlah_ustadz
+     FROM mapel m WHERE ${where.join(" AND ")} ORDER BY m.aktif DESC, m.nama COLLATE NOCASE`,
+  )
+    .bind(...bind)
+    .all<MapelRow>();
+  return c.json({ ok: true, mapel: (result.results ?? []).map(mapelPublik) });
+});
+
+async function simpanMapel(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+  id: number | null,
+) {
+  const body = await readJson(c);
+  const nama = teksWajib(body?.nama, 100);
+  if (nama.length < 2) {
+    return c.json({ ok: false, message: "Nama mapel/program minimal 2 karakter." }, 400);
+  }
+  const duplikat = await c.env.DB.prepare(
+    "SELECT id FROM mapel WHERE nama = ? COLLATE NOCASE AND (? IS NULL OR id <> ?)",
+  )
+    .bind(nama, id, id)
+    .first<{ id: number }>();
+  if (duplikat) {
+    return c.json({ ok: false, message: `Mapel/program "${nama}" sudah ada.` }, 409);
+  }
+  const kode = teksOpsional(body?.kode, 30);
+  const aktif = aktifDari(body?.aktif) ? 1 : 0;
+  let mapelId = id;
+  if (id === null) {
+    const result = await c.env.DB.prepare(
+      "INSERT INTO mapel (nama, kode, aktif) VALUES (?, ?, ?)",
+    )
+      .bind(nama, kode, aktif)
+      .run();
+    mapelId = Number(result.meta.last_row_id);
+  } else {
+    const ada = await c.env.DB.prepare("SELECT id FROM mapel WHERE id = ?")
+      .bind(id)
+      .first<{ id: number }>();
+    if (!ada) return c.json({ ok: false, message: "Mapel/program tidak ditemukan." }, 404);
+    await c.env.DB.prepare(
+      "UPDATE mapel SET nama = ?, kode = ?, aktif = ?, updated_at = datetime('now') WHERE id = ?",
+    )
+      .bind(nama, kode, aktif, id)
+      .run();
+  }
+  const row = await c.env.DB.prepare(
+    `SELECT m.*, (SELECT COUNT(*) FROM ustadz u WHERE u.mapel_id = m.id AND u.aktif = 1) AS jumlah_ustadz
+     FROM mapel m WHERE m.id = ?`,
+  )
+    .bind(mapelId)
+    .first<MapelRow>();
+  return c.json(
+    {
+      ok: true,
+      mapel: row ? mapelPublik(row) : null,
+      message: id === null ? "Mapel/program ditambahkan." : "Mapel/program diperbarui.",
+    },
+    id === null ? 201 : 200,
+  );
+}
+
+app.post("/api/mapel", requireAuth, requireRole(...PERAN_TULIS), (c) => simpanMapel(c, null));
+
+app.put("/api/mapel/:id", requireAuth, requireRole(...PERAN_TULIS), (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id < 1) {
+    return c.json({ ok: false, message: "ID mapel tidak valid." }, 400);
+  }
+  return simpanMapel(c, id);
+});
+
+app.delete("/api/mapel/:id", requireAuth, requireRole(...PERAN_TULIS), async (c) => {
+  const id = Number(c.req.param("id"));
+  const ada = await c.env.DB.prepare("SELECT id, nama FROM mapel WHERE id = ?")
+    .bind(id)
+    .first<{ id: number; nama: string }>();
+  if (!ada) return c.json({ ok: false, message: "Mapel/program tidak ditemukan." }, 404);
+  await c.env.DB.prepare("UPDATE ustadz SET mapel_id = NULL WHERE mapel_id = ?")
+    .bind(id)
+    .run();
+  await c.env.DB.prepare("DELETE FROM mapel WHERE id = ?").bind(id).run();
+  return c.json({
+    ok: true,
+    message: `Mapel/program "${ada.nama}" dihapus. Ustadz pengampunya kini belum bermapel.`,
+  });
+});
+
+type SiswaRow = {
+  id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_id: number | null;
+  kelas_nama: string | null;
+  tempat_lahir: string | null;
+  tanggal_lahir: string | null;
+  nama_orang_tua: string | null;
+  no_hp_orang_tua: string | null;
+  alamat: string | null;
+  tahun_ajaran: string | null;
+  aktif: number;
+};
+
+type UstadzRow = {
+  id: number;
+  nama: string;
+  nip_nuptk: string | null;
+  jenis_kelamin: string | null;
+  no_hp: string | null;
+  email: string | null;
+  mapel_id: number | null;
+  mapel_nama: string | null;
+  aktif: number;
+};
+
+function siswaPublik(row: SiswaRow) {
+  return { ...row, aktif: row.aktif === 1 };
+}
+
+function ustadzPublik(row: UstadzRow) {
+  return { ...row, aktif: row.aktif === 1 };
+}
+
+const PILIH_SISWA = `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
+  k.nama AS kelas_nama, s.tempat_lahir, s.tanggal_lahir, s.nama_orang_tua,
+  s.no_hp_orang_tua, s.alamat, s.tahun_ajaran, s.aktif
+  FROM siswa s LEFT JOIN kelas k ON k.id = s.kelas_id`;
+
+const PILIH_USTADZ = `SELECT u.id, u.nama, u.nip_nuptk, u.jenis_kelamin, u.no_hp,
+  u.email, u.mapel_id, m.nama AS mapel_nama, u.aktif
+  FROM ustadz u LEFT JOIN mapel m ON m.id = u.mapel_id`;
+
+function saringSiswa(c: Context) {
+  const cari = (c.req.query("cari") ?? "").trim();
+  const kelasId = c.req.query("kelas_id");
+  const where = [saringAktif(c, "s")];
+  const bind: unknown[] = [];
+  if (cari) {
+    where.push("(s.nama LIKE ? OR s.nis LIKE ? OR s.nisn LIKE ?)");
+    const pola = `%${cari}%`;
+    bind.push(pola, pola, pola);
+  }
+  if (kelasId === "tanpa") {
+    where.push("s.kelas_id IS NULL");
+  } else if (kelasId && Number.isInteger(Number(kelasId))) {
+    where.push("s.kelas_id = ?");
+    bind.push(Number(kelasId));
+  }
+  return { where: where.join(" AND "), bind };
+}
+
+function saringUstadz(c: Context) {
+  const cari = (c.req.query("cari") ?? "").trim();
+  const mapelId = c.req.query("mapel_id");
+  const where = [saringAktif(c, "u")];
+  const bind: unknown[] = [];
+  if (cari) {
+    where.push("(u.nama LIKE ? OR u.nip_nuptk LIKE ? OR u.email LIKE ? OR m.nama LIKE ?)");
+    const pola = `%${cari}%`;
+    bind.push(pola, pola, pola, pola);
+  }
+  if (mapelId === "tanpa") {
+    where.push("u.mapel_id IS NULL");
+  } else if (mapelId && Number.isInteger(Number(mapelId))) {
+    where.push("u.mapel_id = ?");
+    bind.push(Number(mapelId));
+  }
+  return { where: where.join(" AND "), bind };
+}
+
+app.get("/api/siswa", requireAuth, async (c) => {
+  const { where, bind } = saringSiswa(c);
+  const { halaman, perHalaman, offset } = paginasi(c);
+  const totalRow = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS jumlah FROM siswa s LEFT JOIN kelas k ON k.id = s.kelas_id WHERE ${where}`,
+  )
+    .bind(...bind)
+    .first<{ jumlah: number }>();
+  const result = await c.env.DB.prepare(
+    `${PILIH_SISWA} WHERE ${where}
+     ORDER BY s.aktif DESC, k.nama COLLATE NOCASE, s.nama COLLATE NOCASE
+     LIMIT ? OFFSET ?`,
+  )
+    .bind(...bind, perHalaman, offset)
+    .all<SiswaRow>();
+  return c.json({
+    ok: true,
+    siswa: (result.results ?? []).map(siswaPublik),
+    paginasi: hasilPaginasi(totalRow?.jumlah ?? 0, halaman, perHalaman),
+  });
+});
+
+async function daftarSiswaSemua(c: Context<{ Bindings: Env; Variables: Variables }>) {
+  const { where, bind } = saringSiswa(c);
+  const result = await c.env.DB.prepare(
+    `${PILIH_SISWA} WHERE ${where}
+     ORDER BY s.aktif DESC, k.nama COLLATE NOCASE, s.nama COLLATE NOCASE LIMIT 5000`,
+  )
+    .bind(...bind)
+    .all<SiswaRow>();
+  return (result.results ?? []).map(siswaPublik);
+}
+
+app.get(
+  "/api/siswa/export-data",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireFitur("export_excel", "export Excel"),
+  async (c) => c.json({ ok: true, siswa: await daftarSiswaSemua(c) }),
+);
+
+app.get(
+  "/api/siswa/cetak-data",
+  requireAuth,
+  requireFitur("cetak", "cetak"),
+  async (c) => c.json({ ok: true, siswa: await daftarSiswaSemua(c) }),
+);
+
+type SiswaInput = {
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: "L" | "P" | null;
+  kelas_id: number | null;
+  tempat_lahir: string | null;
+  tanggal_lahir: string | null;
+  nama_orang_tua: string | null;
+  no_hp_orang_tua: string | null;
+  alamat: string | null;
+  tahun_ajaran: string | null;
+  aktif: boolean;
+};
+
+function bacaSiswaInput(body: JsonBody | null): { input?: SiswaInput; error?: string } {
+  const nama = teksWajib(body?.nama, 120);
+  if (nama.length < 2) return { error: "Nama siswa wajib diisi (minimal 2 karakter)." };
+  const jenisKelamin = jenisKelaminDari(body?.jenis_kelamin);
+  if (jenisKelamin === undefined) {
+    return { error: "Jenis kelamin harus L (laki-laki) atau P (perempuan)." };
+  }
+  const kelasId = idOpsional(body?.kelas_id);
+  if (kelasId === undefined) return { error: "Pilihan kelas/kelompok tidak valid." };
+  const tanggalLahir = teksOpsional(body?.tanggal_lahir, 10);
+  if (!tanggalValid(tanggalLahir)) {
+    return { error: "Tanggal lahir harus berformat YYYY-MM-DD, contoh 2012-05-17." };
+  }
+  const nis = teksOpsional(body?.nis, 30);
+  const nisn = teksOpsional(body?.nisn, 30);
+  if (nisn && !/^\d{6,20}$/.test(nisn)) {
+    return { error: "NISN harus berupa angka." };
+  }
+  return {
+    input: {
+      nis,
+      nisn,
+      nama,
+      jenis_kelamin: jenisKelamin,
+      kelas_id: kelasId,
+      tempat_lahir: teksOpsional(body?.tempat_lahir, 80),
+      tanggal_lahir: tanggalLahir,
+      nama_orang_tua: teksOpsional(body?.nama_orang_tua, 120),
+      no_hp_orang_tua: teksOpsional(body?.no_hp_orang_tua, 30),
+      alamat: teksOpsional(body?.alamat, 300),
+      tahun_ajaran: teksOpsional(body?.tahun_ajaran, 20),
+      aktif: aktifDari(body?.aktif),
+    },
+  };
+}
+
+async function periksaSiswa(
+  db: D1Database,
+  input: SiswaInput,
+  kecualiId: number | null,
+): Promise<string | null> {
+  if (input.kelas_id !== null) {
+    const kelas = await db
+      .prepare("SELECT id FROM kelas WHERE id = ?")
+      .bind(input.kelas_id)
+      .first<{ id: number }>();
+    if (!kelas) return "Kelas/kelompok yang dipilih tidak ditemukan.";
+  }
+  if (input.nis) {
+    const duplikat = await db
+      .prepare(
+        "SELECT nama FROM siswa WHERE nis = ? AND (? IS NULL OR id <> ?)",
+      )
+      .bind(input.nis, kecualiId, kecualiId)
+      .first<{ nama: string }>();
+    if (duplikat) {
+      return `NIS ${input.nis} sudah dipakai siswa "${duplikat.nama}". Periksa kembali NIS-nya.`;
+    }
+  }
+  if (input.nisn) {
+    const duplikat = await db
+      .prepare(
+        "SELECT nama FROM siswa WHERE nisn = ? AND (? IS NULL OR id <> ?)",
+      )
+      .bind(input.nisn, kecualiId, kecualiId)
+      .first<{ nama: string }>();
+    if (duplikat) {
+      return `NISN ${input.nisn} sudah dipakai siswa "${duplikat.nama}". Periksa kembali NISN-nya.`;
+    }
+  }
+  return null;
+}
+
+async function tulisSiswa(
+  db: D1Database,
+  input: SiswaInput,
+  id: number | null,
+): Promise<number> {
+  const nilai = [
+    input.nis,
+    input.nisn,
+    input.nama,
+    input.jenis_kelamin,
+    input.kelas_id,
+    input.tempat_lahir,
+    input.tanggal_lahir,
+    input.nama_orang_tua,
+    input.no_hp_orang_tua,
+    input.alamat,
+    input.tahun_ajaran,
+    input.aktif ? 1 : 0,
+  ];
+  if (id === null) {
+    const result = await db
+      .prepare(
+        `INSERT INTO siswa (nis, nisn, nama, jenis_kelamin, kelas_id, tempat_lahir,
+          tanggal_lahir, nama_orang_tua, no_hp_orang_tua, alamat, tahun_ajaran, aktif)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(...nilai)
+      .run();
+    return Number(result.meta.last_row_id);
+  }
+  await db
+    .prepare(
+      `UPDATE siswa SET nis = ?, nisn = ?, nama = ?, jenis_kelamin = ?, kelas_id = ?,
+        tempat_lahir = ?, tanggal_lahir = ?, nama_orang_tua = ?, no_hp_orang_tua = ?,
+        alamat = ?, tahun_ajaran = ?, aktif = ?, updated_at = datetime('now')
+       WHERE id = ?`,
+    )
+    .bind(...nilai, id)
+    .run();
+  return id;
+}
+
+async function simpanSiswa(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+  id: number | null,
+) {
+  if (id !== null) {
+    const ada = await c.env.DB.prepare("SELECT id FROM siswa WHERE id = ?")
+      .bind(id)
+      .first<{ id: number }>();
+    if (!ada) return c.json({ ok: false, message: "Data siswa tidak ditemukan." }, 404);
+  }
+  const { input, error } = bacaSiswaInput(await readJson(c));
+  if (error || !input) return c.json({ ok: false, message: error }, 400);
+  const masalah = await periksaSiswa(c.env.DB, input, id);
+  if (masalah) return c.json({ ok: false, message: masalah }, 409);
+  const siswaId = await tulisSiswa(c.env.DB, input, id);
+  const row = await c.env.DB.prepare(`${PILIH_SISWA} WHERE s.id = ?`)
+    .bind(siswaId)
+    .first<SiswaRow>();
+  return c.json(
+    {
+      ok: true,
+      siswa: row ? siswaPublik(row) : null,
+      message: id === null ? "Data siswa ditambahkan." : "Data siswa diperbarui.",
+    },
+    id === null ? 201 : 200,
+  );
+}
+
+app.post("/api/siswa", requireAuth, requireRole(...PERAN_TULIS), (c) => simpanSiswa(c, null));
+
+app.put("/api/siswa/:id", requireAuth, requireRole(...PERAN_TULIS), (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id < 1) {
+    return c.json({ ok: false, message: "ID siswa tidak valid." }, 400);
+  }
+  return simpanSiswa(c, id);
+});
+
+app.delete("/api/siswa/:id", requireAuth, requireRole(...PERAN_TULIS), async (c) => {
+  const id = Number(c.req.param("id"));
+  const ada = await c.env.DB.prepare("SELECT id, nama FROM siswa WHERE id = ?")
+    .bind(id)
+    .first<{ id: number; nama: string }>();
+  if (!ada) return c.json({ ok: false, message: "Data siswa tidak ditemukan." }, 404);
+  await c.env.DB.prepare("DELETE FROM siswa WHERE id = ?").bind(id).run();
+  return c.json({ ok: true, message: `Data siswa "${ada.nama}" dihapus.` });
+});
+
+app.get("/api/ustadz", requireAuth, requireRole(...PERAN_TULIS), async (c) => {
+  const { where, bind } = saringUstadz(c);
+  const { halaman, perHalaman, offset } = paginasi(c);
+  const totalRow = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS jumlah FROM ustadz u LEFT JOIN mapel m ON m.id = u.mapel_id WHERE ${where}`,
+  )
+    .bind(...bind)
+    .first<{ jumlah: number }>();
+  const result = await c.env.DB.prepare(
+    `${PILIH_USTADZ} WHERE ${where}
+     ORDER BY u.aktif DESC, u.nama COLLATE NOCASE LIMIT ? OFFSET ?`,
+  )
+    .bind(...bind, perHalaman, offset)
+    .all<UstadzRow>();
+  return c.json({
+    ok: true,
+    ustadz: (result.results ?? []).map(ustadzPublik),
+    paginasi: hasilPaginasi(totalRow?.jumlah ?? 0, halaman, perHalaman),
+  });
+});
+
+async function daftarUstadzSemua(c: Context<{ Bindings: Env; Variables: Variables }>) {
+  const { where, bind } = saringUstadz(c);
+  const result = await c.env.DB.prepare(
+    `${PILIH_USTADZ} WHERE ${where}
+     ORDER BY u.aktif DESC, u.nama COLLATE NOCASE LIMIT 5000`,
+  )
+    .bind(...bind)
+    .all<UstadzRow>();
+  return (result.results ?? []).map(ustadzPublik);
+}
+
+app.get(
+  "/api/ustadz/export-data",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireFitur("export_excel", "export Excel"),
+  async (c) => c.json({ ok: true, ustadz: await daftarUstadzSemua(c) }),
+);
+
+app.get(
+  "/api/ustadz/cetak-data",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireFitur("cetak", "cetak"),
+  async (c) => c.json({ ok: true, ustadz: await daftarUstadzSemua(c) }),
+);
+
+type UstadzInput = {
+  nama: string;
+  nip_nuptk: string | null;
+  jenis_kelamin: "L" | "P" | null;
+  no_hp: string | null;
+  email: string | null;
+  mapel_id: number | null;
+  aktif: boolean;
+};
+
+function bacaUstadzInput(body: JsonBody | null): { input?: UstadzInput; error?: string } {
+  const nama = teksWajib(body?.nama, 120);
+  if (nama.length < 2) return { error: "Nama ustadz/guru wajib diisi (minimal 2 karakter)." };
+  const jenisKelamin = jenisKelaminDari(body?.jenis_kelamin);
+  if (jenisKelamin === undefined) {
+    return { error: "Jenis kelamin harus L (laki-laki) atau P (perempuan)." };
+  }
+  const mapelId = idOpsional(body?.mapel_id);
+  if (mapelId === undefined) return { error: "Pilihan mapel/program tidak valid." };
+  const email = teksOpsional(body?.email, 120);
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { error: "Format email tidak valid." };
+  }
+  return {
+    input: {
+      nama,
+      nip_nuptk: teksOpsional(body?.nip_nuptk, 40),
+      jenis_kelamin: jenisKelamin,
+      no_hp: teksOpsional(body?.no_hp, 30),
+      email,
+      mapel_id: mapelId,
+      aktif: aktifDari(body?.aktif),
+    },
+  };
+}
+
+async function periksaUstadz(
+  db: D1Database,
+  input: UstadzInput,
+  kecualiId: number | null,
+): Promise<string | null> {
+  if (input.mapel_id !== null) {
+    const mapel = await db
+      .prepare("SELECT id FROM mapel WHERE id = ?")
+      .bind(input.mapel_id)
+      .first<{ id: number }>();
+    if (!mapel) return "Mapel/program yang dipilih tidak ditemukan.";
+  }
+  if (input.nip_nuptk) {
+    const duplikat = await db
+      .prepare(
+        "SELECT nama FROM ustadz WHERE nip_nuptk = ? AND (? IS NULL OR id <> ?)",
+      )
+      .bind(input.nip_nuptk, kecualiId, kecualiId)
+      .first<{ nama: string }>();
+    if (duplikat) {
+      return `NIP/NUPTK ${input.nip_nuptk} sudah dipakai ustadz "${duplikat.nama}".`;
+    }
+  }
+  return null;
+}
+
+async function tulisUstadz(
+  db: D1Database,
+  input: UstadzInput,
+  id: number | null,
+): Promise<number> {
+  const nilai = [
+    input.nama,
+    input.nip_nuptk,
+    input.jenis_kelamin,
+    input.no_hp,
+    input.email,
+    input.mapel_id,
+    input.aktif ? 1 : 0,
+  ];
+  if (id === null) {
+    const result = await db
+      .prepare(
+        `INSERT INTO ustadz (nama, nip_nuptk, jenis_kelamin, no_hp, email, mapel_id, aktif)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(...nilai)
+      .run();
+    return Number(result.meta.last_row_id);
+  }
+  await db
+    .prepare(
+      `UPDATE ustadz SET nama = ?, nip_nuptk = ?, jenis_kelamin = ?, no_hp = ?,
+        email = ?, mapel_id = ?, aktif = ?, updated_at = datetime('now')
+       WHERE id = ?`,
+    )
+    .bind(...nilai, id)
+    .run();
+  return id;
+}
+
+async function simpanUstadz(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+  id: number | null,
+) {
+  if (id !== null) {
+    const ada = await c.env.DB.prepare("SELECT id FROM ustadz WHERE id = ?")
+      .bind(id)
+      .first<{ id: number }>();
+    if (!ada) return c.json({ ok: false, message: "Data ustadz tidak ditemukan." }, 404);
+  }
+  const { input, error } = bacaUstadzInput(await readJson(c));
+  if (error || !input) return c.json({ ok: false, message: error }, 400);
+  const masalah = await periksaUstadz(c.env.DB, input, id);
+  if (masalah) return c.json({ ok: false, message: masalah }, 409);
+  const ustadzId = await tulisUstadz(c.env.DB, input, id);
+  const row = await c.env.DB.prepare(`${PILIH_USTADZ} WHERE u.id = ?`)
+    .bind(ustadzId)
+    .first<UstadzRow>();
+  return c.json(
+    {
+      ok: true,
+      ustadz: row ? ustadzPublik(row) : null,
+      message: id === null ? "Data ustadz ditambahkan." : "Data ustadz diperbarui.",
+    },
+    id === null ? 201 : 200,
+  );
+}
+
+app.post("/api/ustadz", requireAuth, requireRole(...PERAN_TULIS), (c) => simpanUstadz(c, null));
+
+app.put("/api/ustadz/:id", requireAuth, requireRole(...PERAN_TULIS), (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id < 1) {
+    return c.json({ ok: false, message: "ID ustadz tidak valid." }, 400);
+  }
+  return simpanUstadz(c, id);
+});
+
+app.delete("/api/ustadz/:id", requireAuth, requireRole(...PERAN_TULIS), async (c) => {
+  const id = Number(c.req.param("id"));
+  const ada = await c.env.DB.prepare("SELECT id, nama FROM ustadz WHERE id = ?")
+    .bind(id)
+    .first<{ id: number; nama: string }>();
+  if (!ada) return c.json({ ok: false, message: "Data ustadz tidak ditemukan." }, 404);
+  await c.env.DB.prepare("DELETE FROM ustadz WHERE id = ?").bind(id).run();
+  return c.json({ ok: true, message: `Data ustadz "${ada.nama}" dihapus.` });
+});
+
+const KOLOM_TEMPLATE = {
+  siswa: [
+    "NIS",
+    "NISN",
+    "Nama Siswa",
+    "Jenis Kelamin",
+    "Kelas/Kelompok",
+    "Tempat Lahir",
+    "Tanggal Lahir",
+    "Nama Orang Tua",
+    "No HP Orang Tua",
+    "Alamat",
+    "Tahun Ajaran",
+    "Aktif",
+  ],
+  ustadz: [
+    "Nama Ustadz/Guru",
+    "NIP/NUPTK",
+    "Jenis Kelamin",
+    "No HP",
+    "Email",
+    "Mapel/Program",
+    "Aktif",
+  ],
+} as const;
+
+app.get(
+  "/api/excel/template/:jenis",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireFitur("import_excel", "import Excel"),
+  (c) => {
+    const jenis = c.req.param("jenis");
+    if (jenis !== "siswa" && jenis !== "ustadz") {
+      return c.json({ ok: false, message: "Jenis template tidak dikenal." }, 404);
+    }
+    return c.json({ ok: true, jenis, kolom: [...KOLOM_TEMPLATE[jenis]] });
+  },
+);
+
+type HasilBaris = {
+  baris: number;
+  nama: string;
+  status: "baru" | "perbarui" | "bermasalah";
+  pesan: string;
+};
+
+function bacaBarisImport(body: JsonBody | null): JsonBody[] | null {
+  const rows = body?.rows;
+  if (!Array.isArray(rows) || rows.length === 0 || rows.length > 1000) return null;
+  if (!rows.every((row) => row && typeof row === "object" && !Array.isArray(row))) {
+    return null;
+  }
+  return rows as JsonBody[];
+}
+
+async function nilaiImportSiswa(db: D1Database, rows: JsonBody[]) {
+  const kelasRows = await db
+    .prepare("SELECT id, nama FROM kelas")
+    .all<{ id: number; nama: string }>();
+  const kelasByNama = new Map(
+    (kelasRows.results ?? []).map((row) => [row.nama.trim().toLowerCase(), row.id]),
+  );
+  const nisDiFile = new Map<string, number>();
+  const nisnDiFile = new Map<string, number>();
+  const hasil: Array<HasilBaris & { input?: SiswaInput; existingId?: number }> = [];
+
+  for (const [index, row] of rows.entries()) {
+    const baris = Number(row.baris) || index + 2;
+    const namaTampil = teksWajib(row.nama, 120) || "(tanpa nama)";
+    const kelasNama = teksWajib(row.kelas_nama, 80);
+    let kelasId: unknown = row.kelas_id;
+    if (kelasNama) {
+      const ditemukan = kelasByNama.get(kelasNama.toLowerCase());
+      if (!ditemukan) {
+        hasil.push({
+          baris,
+          nama: namaTampil,
+          status: "bermasalah",
+          pesan: `Kelas/kelompok "${kelasNama}" belum ada di menu Master. Buat dulu kelasnya atau kosongkan kolom ini.`,
+        });
+        continue;
+      }
+      kelasId = ditemukan;
+    }
+    const { input, error } = bacaSiswaInput({ ...row, kelas_id: kelasId });
+    if (error || !input) {
+      hasil.push({ baris, nama: namaTampil, status: "bermasalah", pesan: error ?? "Data tidak valid." });
+      continue;
+    }
+    if (input.nis && nisDiFile.has(input.nis)) {
+      hasil.push({
+        baris,
+        nama: input.nama,
+        status: "bermasalah",
+        pesan: `NIS ${input.nis} muncul dua kali di file (baris ${nisDiFile.get(input.nis)} dan ${baris}).`,
+      });
+      continue;
+    }
+    if (input.nisn && nisnDiFile.has(input.nisn)) {
+      hasil.push({
+        baris,
+        nama: input.nama,
+        status: "bermasalah",
+        pesan: `NISN ${input.nisn} muncul dua kali di file (baris ${nisnDiFile.get(input.nisn)} dan ${baris}).`,
+      });
+      continue;
+    }
+    if (input.nis) nisDiFile.set(input.nis, baris);
+    if (input.nisn) nisnDiFile.set(input.nisn, baris);
+
+    let existingId: number | undefined;
+    if (input.nis) {
+      const cocok = await db
+        .prepare("SELECT id FROM siswa WHERE nis = ?")
+        .bind(input.nis)
+        .first<{ id: number }>();
+      if (cocok) existingId = cocok.id;
+    }
+    if (input.nisn) {
+      const cocok = await db
+        .prepare("SELECT id FROM siswa WHERE nisn = ?")
+        .bind(input.nisn)
+        .first<{ id: number }>();
+      if (cocok && existingId && cocok.id !== existingId) {
+        hasil.push({
+          baris,
+          nama: input.nama,
+          status: "bermasalah",
+          pesan: "NIS dan NISN menunjuk dua siswa berbeda yang sudah ada. Periksa kembali datanya.",
+        });
+        continue;
+      }
+      if (cocok) existingId = cocok.id;
+    }
+    const masalah = await periksaSiswa(db, input, existingId ?? null);
+    if (masalah) {
+      hasil.push({ baris, nama: input.nama, status: "bermasalah", pesan: masalah });
+      continue;
+    }
+    hasil.push({
+      baris,
+      nama: input.nama,
+      status: existingId ? "perbarui" : "baru",
+      pesan: existingId
+        ? "Data siswa yang sudah ada akan diperbarui."
+        : "Siswa baru akan ditambahkan.",
+      input,
+      existingId,
+    });
+  }
+  return hasil;
+}
+
+function ringkasanImport(hasil: HasilBaris[]) {
+  return {
+    total: hasil.length,
+    baru: hasil.filter((h) => h.status === "baru").length,
+    perbarui: hasil.filter((h) => h.status === "perbarui").length,
+    bermasalah: hasil.filter((h) => h.status === "bermasalah").length,
+  };
+}
+
+app.post(
+  "/api/import/siswa/pratinjau",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireFitur("import_excel", "import Excel"),
+  async (c) => {
+    const rows = bacaBarisImport(await readJson(c));
+    if (!rows) {
+      return c.json(
+        { ok: false, message: "Data import kosong atau lebih dari 1000 baris." },
+        400,
+      );
+    }
+    const hasil = await nilaiImportSiswa(c.env.DB, rows);
+    return c.json({
+      ok: true,
+      ringkasan: ringkasanImport(hasil),
+      baris: hasil.map(({ baris, nama, status, pesan }) => ({ baris, nama, status, pesan })),
+    });
+  },
+);
+
+app.post(
+  "/api/import/siswa",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireFitur("import_excel", "import Excel"),
+  async (c) => {
+    const rows = bacaBarisImport(await readJson(c));
+    if (!rows) {
+      return c.json(
+        { ok: false, message: "Data import kosong atau lebih dari 1000 baris." },
+        400,
+      );
+    }
+    const hasil = await nilaiImportSiswa(c.env.DB, rows);
+    let ditambah = 0;
+    let diperbarui = 0;
+    for (const item of hasil) {
+      if (item.status === "bermasalah" || !item.input) continue;
+      await tulisSiswa(c.env.DB, item.input, item.existingId ?? null);
+      if (item.existingId) diperbarui += 1;
+      else ditambah += 1;
+    }
+    const gagal = hasil.filter((h) => h.status === "bermasalah");
+    return c.json({
+      ok: true,
+      ringkasan: { total: hasil.length, ditambah, diperbarui, gagal: gagal.length },
+      baris_gagal: gagal.map(({ baris, nama, pesan }) => ({ baris, nama, pesan })),
+      message: `Import selesai: ${ditambah} siswa ditambah, ${diperbarui} diperbarui, ${gagal.length} gagal.`,
+    });
+  },
+);
+
+async function nilaiImportUstadz(db: D1Database, rows: JsonBody[]) {
+  const mapelRows = await db
+    .prepare("SELECT id, nama FROM mapel")
+    .all<{ id: number; nama: string }>();
+  const mapelByNama = new Map(
+    (mapelRows.results ?? []).map((row) => [row.nama.trim().toLowerCase(), row.id]),
+  );
+  const nipDiFile = new Map<string, number>();
+  const hasil: Array<HasilBaris & { input?: UstadzInput; existingId?: number }> = [];
+
+  for (const [index, row] of rows.entries()) {
+    const baris = Number(row.baris) || index + 2;
+    const namaTampil = teksWajib(row.nama, 120) || "(tanpa nama)";
+    const mapelNama = teksWajib(row.mapel_nama, 100);
+    let mapelId: unknown = row.mapel_id;
+    if (mapelNama) {
+      const ditemukan = mapelByNama.get(mapelNama.toLowerCase());
+      if (!ditemukan) {
+        hasil.push({
+          baris,
+          nama: namaTampil,
+          status: "bermasalah",
+          pesan: `Mapel/program "${mapelNama}" belum ada di menu Master. Buat dulu mapelnya atau kosongkan kolom ini.`,
+        });
+        continue;
+      }
+      mapelId = ditemukan;
+    }
+    const { input, error } = bacaUstadzInput({ ...row, mapel_id: mapelId });
+    if (error || !input) {
+      hasil.push({ baris, nama: namaTampil, status: "bermasalah", pesan: error ?? "Data tidak valid." });
+      continue;
+    }
+    if (input.nip_nuptk && nipDiFile.has(input.nip_nuptk)) {
+      hasil.push({
+        baris,
+        nama: input.nama,
+        status: "bermasalah",
+        pesan: `NIP/NUPTK ${input.nip_nuptk} muncul dua kali di file (baris ${nipDiFile.get(input.nip_nuptk)} dan ${baris}).`,
+      });
+      continue;
+    }
+    if (input.nip_nuptk) nipDiFile.set(input.nip_nuptk, baris);
+
+    let existingId: number | undefined;
+    if (input.nip_nuptk) {
+      const cocok = await db
+        .prepare("SELECT id FROM ustadz WHERE nip_nuptk = ?")
+        .bind(input.nip_nuptk)
+        .first<{ id: number }>();
+      if (cocok) existingId = cocok.id;
+    } else {
+      const cocok = await db
+        .prepare("SELECT id FROM ustadz WHERE nama = ? COLLATE NOCASE")
+        .bind(input.nama)
+        .first<{ id: number }>();
+      if (cocok) existingId = cocok.id;
+    }
+    const masalah = await periksaUstadz(db, input, existingId ?? null);
+    if (masalah) {
+      hasil.push({ baris, nama: input.nama, status: "bermasalah", pesan: masalah });
+      continue;
+    }
+    hasil.push({
+      baris,
+      nama: input.nama,
+      status: existingId ? "perbarui" : "baru",
+      pesan: existingId
+        ? "Data ustadz yang sudah ada akan diperbarui."
+        : "Ustadz baru akan ditambahkan.",
+      input,
+      existingId,
+    });
+  }
+  return hasil;
+}
+
+app.post(
+  "/api/import/ustadz/pratinjau",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireFitur("import_excel", "import Excel"),
+  async (c) => {
+    const rows = bacaBarisImport(await readJson(c));
+    if (!rows) {
+      return c.json(
+        { ok: false, message: "Data import kosong atau lebih dari 1000 baris." },
+        400,
+      );
+    }
+    const hasil = await nilaiImportUstadz(c.env.DB, rows);
+    return c.json({
+      ok: true,
+      ringkasan: ringkasanImport(hasil),
+      baris: hasil.map(({ baris, nama, status, pesan }) => ({ baris, nama, status, pesan })),
+    });
+  },
+);
+
+app.post(
+  "/api/import/ustadz",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireFitur("import_excel", "import Excel"),
+  async (c) => {
+    const rows = bacaBarisImport(await readJson(c));
+    if (!rows) {
+      return c.json(
+        { ok: false, message: "Data import kosong atau lebih dari 1000 baris." },
+        400,
+      );
+    }
+    const hasil = await nilaiImportUstadz(c.env.DB, rows);
+    let ditambah = 0;
+    let diperbarui = 0;
+    for (const item of hasil) {
+      if (item.status === "bermasalah" || !item.input) continue;
+      await tulisUstadz(c.env.DB, item.input, item.existingId ?? null);
+      if (item.existingId) diperbarui += 1;
+      else ditambah += 1;
+    }
+    const gagal = hasil.filter((h) => h.status === "bermasalah");
+    return c.json({
+      ok: true,
+      ringkasan: { total: hasil.length, ditambah, diperbarui, gagal: gagal.length },
+      baris_gagal: gagal.map(({ baris, nama, pesan }) => ({ baris, nama, pesan })),
+      message: `Import selesai: ${ditambah} ustadz ditambah, ${diperbarui} diperbarui, ${gagal.length} gagal.`,
+    });
+  },
+);
+
 app.all("/api/*", (c) =>
   c.json({ ok: false, message: "Alamat API tidak ditemukan." }, 404),
 );

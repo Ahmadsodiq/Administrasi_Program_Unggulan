@@ -41,6 +41,73 @@ export type StatusAplikasi = {
   saklar: Saklar;
 };
 
+export type Kelas = {
+  id: number;
+  nama: string;
+  tingkat: string | null;
+  wali_kelas: string | null;
+  aktif: boolean;
+  jumlah_siswa: number;
+};
+
+export type Mapel = {
+  id: number;
+  nama: string;
+  kode: string | null;
+  aktif: boolean;
+  jumlah_ustadz: number;
+};
+
+export type Siswa = {
+  id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_id: number | null;
+  kelas_nama: string | null;
+  tempat_lahir: string | null;
+  tanggal_lahir: string | null;
+  nama_orang_tua: string | null;
+  no_hp_orang_tua: string | null;
+  alamat: string | null;
+  tahun_ajaran: string | null;
+  aktif: boolean;
+};
+
+export type Ustadz = {
+  id: number;
+  nama: string;
+  nip_nuptk: string | null;
+  jenis_kelamin: string | null;
+  no_hp: string | null;
+  email: string | null;
+  mapel_id: number | null;
+  mapel_nama: string | null;
+  aktif: boolean;
+};
+
+export type Paginasi = {
+  total: number;
+  halaman: number;
+  per_halaman: number;
+  total_halaman: number;
+};
+
+export type BarisPratinjau = {
+  baris: number;
+  nama: string;
+  status: "baru" | "perbarui" | "bermasalah";
+  pesan: string;
+};
+
+export type RingkasanPratinjau = {
+  total: number;
+  baru: number;
+  perbarui: number;
+  bermasalah: number;
+};
+
 export const ROLE_LABEL: Record<Role, string> = {
   admin: "Admin",
   pengelola: "Pengelola",

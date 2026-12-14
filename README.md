@@ -4,7 +4,11 @@ Web app pengelolaan kegiatan sore MTs Al Qodiri I Jember. Aplikasi ini berdiri s
 
 Stack: React + Vite + Tailwind CSS + TypeScript, Hono di Cloudflare Workers, database Cloudflare D1. Satu Worker melayani tampilan dan API `/api` di alamat yang sama.
 
-Tahap ini adalah **tahap fondasi**: setup admin pertama, login, peran Admin/Pengelola/Ustadz, dashboard hitungan data, Pengaturan profil aplikasi, saklar aktif/nonaktif menu dan fitur, serta manajemen pengguna. Menu Data Siswa, Data Ustadz/Guru, Kelas/Kelompok & Mapel, Jadwal, Absensi, Nilai, dan Persuratan sudah tampil di sidebar sebagai halaman penanda dan diisi lengkap pada tahap berikutnya.
+Tahap fondasi (selesai dan sudah live): setup admin pertama, login, peran Admin/Pengelola/Ustadz, dashboard hitungan data, Pengaturan profil aplikasi, saklar aktif/nonaktif menu dan fitur, serta manajemen pengguna.
+
+**Tahap 2 — data master + import Excel** (isi repo saat ini): menu Kelas/Kelompok & Mapel (CRUD + aktif/nonaktif), Data Siswa dan Data Ustadz/Guru (pencarian, saringan, pagination dari server, tambah/ubah/hapus), unduh template import Excel dengan lembar Petunjuk, import dengan pratinjau (baris baru/diperbarui/bermasalah ditandai sebelum disimpan; siswa diperbarui berdasarkan NIS/NISN), export Excel, dan cetak daftar. Saklar fitur import/export/cetak di Pengaturan dihormati tampilan dan backend. Akun Ustadz hanya dapat melihat Data Siswa. Menu Jadwal, Absensi, Nilai, dan Persuratan masih halaman penanda untuk tahap berikutnya.
+
+Tahap 2 **tidak memerlukan SQL baru**: semua tabelnya sudah dibuat migrasi `0001_fondasi.sql`. Cukup deploy kode terbaru. Urutan pengisian yang disarankan: buat Kelas/Kelompok dan Mapel/Program dulu di menu Master, baru import siswa dan ustadz agar kolom kelas/mapel di Excel cocok.
 
 ## Cara pasang
 
