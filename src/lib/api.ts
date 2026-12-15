@@ -144,7 +144,10 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     | (T & { message?: string })
     | null;
   if (!response.ok) {
-    throw new Error(data?.message || "Permintaan gagal. Coba lagi beberapa saat.");
+    throw new Error(
+      data?.message ||
+        `Permintaan gagal (kode ${response.status}). Coba lagi beberapa saat; bila tetap gagal, kirim tangkapan layar ini.`,
+    );
   }
   if (!data) throw new Error("Respons server tidak valid.");
   return data;

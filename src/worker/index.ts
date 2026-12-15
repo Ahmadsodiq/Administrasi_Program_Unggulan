@@ -389,6 +389,16 @@ app.onError((err, c) => {
     );
   }
   console.error(err);
+  if (/too many subrequests|subrequest/i.test(message)) {
+    return c.json(
+      {
+        ok: false,
+        message:
+          "Permintaan terlalu besar untuk diproses sekali jalan. Bagi file menjadi bagian yang lebih kecil, lalu coba lagi.",
+      },
+      500,
+    );
+  }
   return c.json(
     { ok: false, message: "Terjadi kesalahan di server. Coba lagi beberapa saat." },
     500,
@@ -1501,11 +1511,11 @@ async function periksaSiswa(
   return null;
 }
 
-async function tulisSiswa(
+function pernyataanTulisSiswa(
   db: D1Database,
   input: SiswaInput,
   id: number | null,
-): Promise<number> {
+): D1PreparedStatement {
   const nilai = [
     input.nis,
     input.nisn,
@@ -1521,26 +1531,31 @@ async function tulisSiswa(
     input.aktif ? 1 : 0,
   ];
   if (id === null) {
-    const result = await db
+    return db
       .prepare(
         `INSERT INTO siswa (nis, nisn, nama, jenis_kelamin, kelas_id, tempat_lahir,
           tanggal_lahir, nama_orang_tua, no_hp_orang_tua, alamat, tahun_ajaran, aktif)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(...nilai)
-      .run();
-    return Number(result.meta.last_row_id);
+      .bind(...nilai);
   }
-  await db
+  return db
     .prepare(
       `UPDATE siswa SET nis = ?, nisn = ?, nama = ?, jenis_kelamin = ?, kelas_id = ?,
         tempat_lahir = ?, tanggal_lahir = ?, nama_orang_tua = ?, no_hp_orang_tua = ?,
         alamat = ?, tahun_ajaran = ?, aktif = ?, updated_at = datetime('now')
        WHERE id = ?`,
     )
-    .bind(...nilai, id)
-    .run();
-  return id;
+    .bind(...nilai, id);
+}
+
+async function tulisSiswa(
+  db: D1Database,
+  input: SiswaInput,
+  id: number | null,
+): Promise<number> {
+  const result = await pernyataanTulisSiswa(db, input, id).run();
+  return id ?? Number(result.meta.last_row_id);
 }
 
 async function simpanSiswa(
@@ -1701,11 +1716,11 @@ async function periksaUstadz(
   return null;
 }
 
-async function tulisUstadz(
+function pernyataanTulisUstadz(
   db: D1Database,
   input: UstadzInput,
   id: number | null,
-): Promise<number> {
+): D1PreparedStatement {
   const nilai = [
     input.nama,
     input.nip_nuptk,
@@ -1716,24 +1731,29 @@ async function tulisUstadz(
     input.aktif ? 1 : 0,
   ];
   if (id === null) {
-    const result = await db
+    return db
       .prepare(
         `INSERT INTO ustadz (nama, nip_nuptk, jenis_kelamin, no_hp, email, mapel_id, aktif)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(...nilai)
-      .run();
-    return Number(result.meta.last_row_id);
+      .bind(...nilai);
   }
-  await db
+  return db
     .prepare(
       `UPDATE ustadz SET nama = ?, nip_nuptk = ?, jenis_kelamin = ?, no_hp = ?,
         email = ?, mapel_id = ?, aktif = ?, updated_at = datetime('now')
        WHERE id = ?`,
     )
-    .bind(...nilai, id)
-    .run();
-  return id;
+    .bind(...nilai, id);
+}
+
+async function tulisUstadz(
+  db: D1Database,
+  input: UstadzInput,
+  id: number | null,
+): Promise<number> {
+  const result = await pernyataanTulisUstadz(db, input, id).run();
+  return id ?? Number(result.meta.last_row_id);
 }
 
 async function simpanUstadz(
@@ -1847,6 +1867,19 @@ async function nilaiImportSiswa(db: D1Database, rows: JsonBody[]) {
   const kelasByNama = new Map(
     (kelasRows.results ?? []).map((row) => [row.nama.trim().toLowerCase(), row.id]),
   );
+  const kelasIds = new Set((kelasRows.results ?? []).map((row) => row.id));
+  // Ambil semua siswa yang sudah ada sekali jalan. Query per baris (NIS, NISN,
+  // lalu pemeriksaan duplikat) membuat import ratusan baris menabrak batas
+  // query D1 per permintaan Worker (50 di paket gratis) dan gagal total.
+  const siswaRows = await db
+    .prepare("SELECT id, nis, nisn, nama FROM siswa")
+    .all<{ id: number; nis: string | null; nisn: string | null; nama: string }>();
+  const siswaByNis = new Map<string, { id: number; nama: string }>();
+  const siswaByNisn = new Map<string, { id: number; nama: string }>();
+  for (const row of siswaRows.results ?? []) {
+    if (row.nis) siswaByNis.set(row.nis, row);
+    if (row.nisn) siswaByNisn.set(row.nisn, row);
+  }
   const nisDiFile = new Map<string, number>();
   const nisnDiFile = new Map<string, number>();
   const hasil: Array<HasilBaris & { input?: SiswaInput; existingId?: number }> = [];
@@ -1897,17 +1930,11 @@ async function nilaiImportSiswa(db: D1Database, rows: JsonBody[]) {
 
     let existingId: number | undefined;
     if (input.nis) {
-      const cocok = await db
-        .prepare("SELECT id FROM siswa WHERE nis = ?")
-        .bind(input.nis)
-        .first<{ id: number }>();
+      const cocok = siswaByNis.get(input.nis);
       if (cocok) existingId = cocok.id;
     }
     if (input.nisn) {
-      const cocok = await db
-        .prepare("SELECT id FROM siswa WHERE nisn = ?")
-        .bind(input.nisn)
-        .first<{ id: number }>();
+      const cocok = siswaByNisn.get(input.nisn);
       if (cocok && existingId && cocok.id !== existingId) {
         hasil.push({
           baris,
@@ -1919,7 +1946,23 @@ async function nilaiImportSiswa(db: D1Database, rows: JsonBody[]) {
       }
       if (cocok) existingId = cocok.id;
     }
-    const masalah = await periksaSiswa(db, input, existingId ?? null);
+    // Pemeriksaan yang sama seperti periksaSiswa, tapi dari data yang sudah
+    // diambil di atas supaya tidak ada query tambahan per baris.
+    let masalah: string | null = null;
+    if (input.kelas_id !== null && !kelasIds.has(input.kelas_id)) {
+      masalah = "Kelas/kelompok yang dipilih tidak ditemukan.";
+    } else if (input.nis) {
+      const duplikat = siswaByNis.get(input.nis);
+      if (duplikat && duplikat.id !== (existingId ?? null)) {
+        masalah = `NIS ${input.nis} sudah dipakai siswa "${duplikat.nama}". Periksa kembali NIS-nya.`;
+      }
+    }
+    if (!masalah && input.nisn) {
+      const duplikat = siswaByNisn.get(input.nisn);
+      if (duplikat && duplikat.id !== (existingId ?? null)) {
+        masalah = `NISN ${input.nisn} sudah dipakai siswa "${duplikat.nama}". Periksa kembali NISN-nya.`;
+      }
+    }
     if (masalah) {
       hasil.push({ baris, nama: input.nama, status: "bermasalah", pesan: masalah });
       continue;
@@ -1985,11 +2028,17 @@ app.post(
     const hasil = await nilaiImportSiswa(c.env.DB, rows);
     let ditambah = 0;
     let diperbarui = 0;
+    // Tulis dengan batch (satu batch = satu query terhadap batas D1),
+    // bukan satu query per siswa.
+    const pernyataan: D1PreparedStatement[] = [];
     for (const item of hasil) {
       if (item.status === "bermasalah" || !item.input) continue;
-      await tulisSiswa(c.env.DB, item.input, item.existingId ?? null);
+      pernyataan.push(pernyataanTulisSiswa(c.env.DB, item.input, item.existingId ?? null));
       if (item.existingId) diperbarui += 1;
       else ditambah += 1;
+    }
+    for (let i = 0; i < pernyataan.length; i += 100) {
+      await c.env.DB.batch(pernyataan.slice(i, i + 100));
     }
     const gagal = hasil.filter((h) => h.status === "bermasalah");
     return c.json({
@@ -2008,6 +2057,19 @@ async function nilaiImportUstadz(db: D1Database, rows: JsonBody[]) {
   const mapelByNama = new Map(
     (mapelRows.results ?? []).map((row) => [row.nama.trim().toLowerCase(), row.id]),
   );
+  const mapelIds = new Set((mapelRows.results ?? []).map((row) => row.id));
+  // Sama seperti import siswa: ambil ustadz yang sudah ada sekali jalan,
+  // jangan query per baris (batas query D1 per permintaan Worker).
+  const ustadzRows = await db
+    .prepare("SELECT id, nama, nip_nuptk FROM ustadz")
+    .all<{ id: number; nama: string; nip_nuptk: string | null }>();
+  const ustadzByNip = new Map<string, { id: number; nama: string }>();
+  const ustadzByNama = new Map<string, { id: number; nama: string }>();
+  for (const row of ustadzRows.results ?? []) {
+    if (row.nip_nuptk) ustadzByNip.set(row.nip_nuptk, row);
+    const kunciNama = row.nama.trim().toLowerCase();
+    if (!ustadzByNama.has(kunciNama)) ustadzByNama.set(kunciNama, row);
+  }
   const nipDiFile = new Map<string, number>();
   const hasil: Array<HasilBaris & { input?: UstadzInput; existingId?: number }> = [];
 
@@ -2047,19 +2109,21 @@ async function nilaiImportUstadz(db: D1Database, rows: JsonBody[]) {
 
     let existingId: number | undefined;
     if (input.nip_nuptk) {
-      const cocok = await db
-        .prepare("SELECT id FROM ustadz WHERE nip_nuptk = ?")
-        .bind(input.nip_nuptk)
-        .first<{ id: number }>();
+      const cocok = ustadzByNip.get(input.nip_nuptk);
       if (cocok) existingId = cocok.id;
     } else {
-      const cocok = await db
-        .prepare("SELECT id FROM ustadz WHERE nama = ? COLLATE NOCASE")
-        .bind(input.nama)
-        .first<{ id: number }>();
+      const cocok = ustadzByNama.get(input.nama.trim().toLowerCase());
       if (cocok) existingId = cocok.id;
     }
-    const masalah = await periksaUstadz(db, input, existingId ?? null);
+    let masalah: string | null = null;
+    if (input.mapel_id !== null && !mapelIds.has(input.mapel_id)) {
+      masalah = "Mapel/program yang dipilih tidak ditemukan.";
+    } else if (input.nip_nuptk) {
+      const duplikat = ustadzByNip.get(input.nip_nuptk);
+      if (duplikat && duplikat.id !== (existingId ?? null)) {
+        masalah = `NIP/NUPTK ${input.nip_nuptk} sudah dipakai ustadz "${duplikat.nama}".`;
+      }
+    }
     if (masalah) {
       hasil.push({ baris, nama: input.nama, status: "bermasalah", pesan: masalah });
       continue;
@@ -2116,11 +2180,15 @@ app.post(
     const hasil = await nilaiImportUstadz(c.env.DB, rows);
     let ditambah = 0;
     let diperbarui = 0;
+    const pernyataan: D1PreparedStatement[] = [];
     for (const item of hasil) {
       if (item.status === "bermasalah" || !item.input) continue;
-      await tulisUstadz(c.env.DB, item.input, item.existingId ?? null);
+      pernyataan.push(pernyataanTulisUstadz(c.env.DB, item.input, item.existingId ?? null));
       if (item.existingId) diperbarui += 1;
       else ditambah += 1;
+    }
+    for (let i = 0; i < pernyataan.length; i += 100) {
+      await c.env.DB.batch(pernyataan.slice(i, i + 100));
     }
     const gagal = hasil.filter((h) => h.status === "bermasalah");
     return c.json({
