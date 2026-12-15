@@ -959,6 +959,230 @@ app.delete("/api/kelas/:id", requireAuth, requireRole(...PERAN_TULIS), async (c)
   });
 });
 
+// ===== Anggota kelas: centang masuk-keluar =====
+
+const MAKS_ANGGOTA_KELAS = 1000;
+
+type SiswaAnggotaRow = {
+  id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_id: number | null;
+  kelas_nama: string | null;
+  aktif: number;
+};
+
+function escapeLike(teks: string): string {
+  return teks.replace(/[\\%_]/g, (karakter) => `\\${karakter}`);
+}
+
+async function ambilKelasAtau404(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+  id: number,
+) {
+  if (!Number.isInteger(id) || id < 1) return null;
+  return c.env.DB.prepare("SELECT id, nama, aktif FROM kelas WHERE id = ?")
+    .bind(id)
+    .first<{ id: number; nama: string; aktif: number }>();
+}
+
+app.get(
+  "/api/kelas/:id/anggota",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  async (c) => {
+    const kelasId = Number(c.req.param("id"));
+    const kelas = await ambilKelasAtau404(c, kelasId);
+    if (!kelas) {
+      return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+    }
+    const saring = (c.req.query("saring") ?? "semua").trim().toLowerCase();
+    if (!["semua", "anggota", "belum", "lain"].includes(saring)) {
+      return c.json(
+        {
+          ok: false,
+          message: "Saringan tidak dikenal. Gunakan semua, anggota, belum, atau lain.",
+        },
+        400,
+      );
+    }
+    const cari = (c.req.query("cari") ?? "").trim().slice(0, 100);
+    const where: string[] = [];
+    const bind: unknown[] = [];
+    if (saring === "anggota") {
+      where.push("s.kelas_id = ?");
+      bind.push(kelasId);
+    } else if (saring === "belum") {
+      where.push("s.kelas_id IS NULL");
+    } else if (saring === "lain") {
+      where.push("s.kelas_id IS NOT NULL AND s.kelas_id <> ?");
+      bind.push(kelasId);
+    }
+    if (cari) {
+      where.push(
+        "(s.nama LIKE ? ESCAPE '\\' OR s.nis LIKE ? ESCAPE '\\' OR s.nisn LIKE ? ESCAPE '\\')",
+      );
+      const pola = `%${escapeLike(cari)}%`;
+      bind.push(pola, pola, pola);
+    }
+    const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const [daftar, anggota] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
+                k.nama AS kelas_nama, s.aktif
+         FROM siswa s LEFT JOIN kelas k ON k.id = s.kelas_id
+         ${whereSql}
+         ORDER BY (s.kelas_id = ?) DESC, s.aktif DESC, s.nama COLLATE NOCASE
+         LIMIT ?`,
+      )
+        .bind(...bind, kelasId, MAKS_ANGGOTA_KELAS)
+        .all<SiswaAnggotaRow>(),
+      c.env.DB.prepare("SELECT id FROM siswa WHERE kelas_id = ? ORDER BY nama COLLATE NOCASE")
+        .bind(kelasId)
+        .all<{ id: number }>(),
+    ]);
+    const siswa = (daftar.results ?? []).map((row) => ({
+      id: row.id,
+      nis: row.nis,
+      nisn: row.nisn,
+      nama: row.nama,
+      jenis_kelamin: row.jenis_kelamin,
+      kelas_id: row.kelas_id,
+      kelas_nama: row.kelas_nama,
+      aktif: row.aktif === 1,
+      anggota: row.kelas_id === kelasId,
+    }));
+    return c.json({
+      ok: true,
+      kelas: { id: kelas.id, nama: kelas.nama, aktif: kelas.aktif === 1 },
+      siswa,
+      anggota_ids: (anggota.results ?? []).map((row) => row.id),
+      total: siswa.length,
+    });
+  },
+);
+
+app.put(
+  "/api/kelas/:id/anggota",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  async (c) => {
+    const kelasId = Number(c.req.param("id"));
+    const kelas = await ambilKelasAtau404(c, kelasId);
+    if (!kelas) {
+      return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+    }
+    const body = await readJson(c);
+    const mentah = body?.siswa_ids;
+    if (!Array.isArray(mentah)) {
+      return c.json(
+        { ok: false, message: "Daftar siswa terpilih tidak valid." },
+        400,
+      );
+    }
+    if (mentah.length > MAKS_ANGGOTA_KELAS) {
+      return c.json(
+        {
+          ok: false,
+          message: `Terlalu banyak siswa dipilih. Maksimal ${MAKS_ANGGOTA_KELAS} siswa sekali simpan.`,
+        },
+        400,
+      );
+    }
+    const terpilih: number[] = [];
+    const terlihat = new Set<number>();
+    for (const nilai of mentah) {
+      const id = Number(nilai);
+      if (!Number.isInteger(id) || id < 1) {
+        return c.json(
+          { ok: false, message: "Ada ID siswa yang tidak valid dalam pilihan." },
+          400,
+        );
+      }
+      if (!terlihat.has(id)) {
+        terlihat.add(id);
+        terpilih.push(id);
+      }
+    }
+
+    // Pastikan semua siswa terpilih benar-benar ada (per potongan agar
+    // jumlah parameter per query tetap kecil untuk D1).
+    const kelasAsal = new Map<number, number | null>();
+    for (let i = 0; i < terpilih.length; i += 50) {
+      const potongan = terpilih.slice(i, i + 50);
+      const tanda = potongan.map(() => "?").join(", ");
+      const rows = await c.env.DB.prepare(
+        `SELECT id, kelas_id FROM siswa WHERE id IN (${tanda})`,
+      )
+        .bind(...potongan)
+        .all<{ id: number; kelas_id: number | null }>();
+      for (const row of rows.results ?? []) kelasAsal.set(row.id, row.kelas_id);
+    }
+    if (kelasAsal.size !== terpilih.length) {
+      const hilang = terpilih.filter((id) => !kelasAsal.has(id));
+      return c.json(
+        {
+          ok: false,
+          message: `Siswa dengan ID ${hilang.join(", ")} tidak ditemukan. Muat ulang daftar lalu coba lagi.`,
+        },
+        400,
+      );
+    }
+
+    const anggotaLama = await c.env.DB.prepare(
+      "SELECT id FROM siswa WHERE kelas_id = ?",
+    )
+      .bind(kelasId)
+      .all<{ id: number }>();
+    const lamaIds = new Set((anggotaLama.results ?? []).map((row) => row.id));
+    let masuk = 0;
+    let pindah = 0;
+    for (const id of terpilih) {
+      if (lamaIds.has(id)) continue;
+      if (kelasAsal.get(id) === null) masuk += 1;
+      else pindah += 1;
+    }
+    const keluar = [...lamaIds].filter((id) => !terlihat.has(id)).length;
+
+    // Satu batch atomik: kosongkan anggota lama, lalu tetapkan yang tercentang.
+    const pernyataan = [
+      c.env.DB.prepare(
+        "UPDATE siswa SET kelas_id = NULL, updated_at = datetime('now') WHERE kelas_id = ?",
+      ).bind(kelasId),
+    ];
+    for (let i = 0; i < terpilih.length; i += 50) {
+      const potongan = terpilih.slice(i, i + 50);
+      const tanda = potongan.map(() => "?").join(", ");
+      pernyataan.push(
+        c.env.DB.prepare(
+          `UPDATE siswa SET kelas_id = ?, updated_at = datetime('now') WHERE id IN (${tanda})`,
+        ).bind(kelasId, ...potongan),
+      );
+    }
+    await c.env.DB.batch(pernyataan);
+
+    const ringkas: string[] = [];
+    if (masuk > 0) ringkas.push(`${masuk} siswa masuk`);
+    if (pindah > 0) ringkas.push(`${pindah} siswa pindah dari kelas lain`);
+    if (keluar > 0) ringkas.push(`${keluar} siswa keluar`);
+    return c.json({
+      ok: true,
+      kelas: { id: kelas.id, nama: kelas.nama },
+      anggota_ids: terpilih,
+      total_anggota: terpilih.length,
+      masuk,
+      pindah,
+      keluar,
+      message:
+        ringkas.length > 0
+          ? `Anggota "${kelas.nama}" disimpan: ${ringkas.join(", ")}. Sekarang ${terpilih.length} siswa.`
+          : `Anggota "${kelas.nama}" tidak berubah (${terpilih.length} siswa).`,
+    });
+  },
+);
+
 app.get("/api/mapel", requireAuth, requireRole(...PERAN_TULIS), async (c) => {
   const cari = (c.req.query("cari") ?? "").trim();
   const where = [saringAktif(c, "m")];

@@ -87,6 +87,18 @@ export type Ustadz = {
   aktif: boolean;
 };
 
+export type SiswaAnggotaKelas = {
+  id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_id: number | null;
+  kelas_nama: string | null;
+  aktif: boolean;
+  anggota: boolean;
+};
+
 export type Paginasi = {
   total: number;
   halaman: number;

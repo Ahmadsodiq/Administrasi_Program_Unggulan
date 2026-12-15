@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { api } from "../lib/api";
-import type { Kelas, Mapel } from "../lib/api";
+import type { Kelas, Mapel, SiswaAnggotaKelas } from "../lib/api";
 import {
   LencanaAktif,
   Modal,
@@ -33,6 +33,7 @@ export default function Master() {
   const [kode, setKode] = useState("");
   const [aktif, setAktif] = useState(true);
   const [menyimpan, setMenyimpan] = useState(false);
+  const [kelasAnggota, setKelasAnggota] = useState<Kelas | null>(null);
 
   const muat = useCallback(async () => {
     setMemuat(true);
@@ -209,7 +210,11 @@ export default function Master() {
           </p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[560px] text-left text-sm">
+            <table
+              className={`w-full text-left text-sm ${
+                tab === "kelas" ? "min-w-[680px]" : "min-w-[560px]"
+              }`}
+            >
               <thead className="bg-gray-50 text-xs uppercase tracking-wide text-gray-500">
                 <tr>
                   <th className="px-4 py-3">Nama</th>
@@ -252,6 +257,15 @@ export default function Master() {
                     ) : null}
                     <td className="px-4 py-3">
                       <div className="flex justify-end gap-1.5">
+                        {tab === "kelas" ? (
+                          <button
+                            type="button"
+                            className="rounded-lg bg-yellow-400 px-2.5 py-1.5 text-xs font-bold text-gray-900 transition hover:bg-yellow-300"
+                            onClick={() => setKelasAnggota(item as Kelas)}
+                          >
+                            Anggota
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className={tombolKecil}
@@ -282,6 +296,19 @@ export default function Master() {
           </div>
         )}
       </section>
+
+      {kelasAnggota ? (
+        <ModalAnggotaKelas
+          kelas={kelasAnggota}
+          onTutup={() => setKelasAnggota(null)}
+          onSelesai={async (pesan) => {
+            setKelasAnggota(null);
+            setError("");
+            setSukses(pesan);
+            await muat();
+          }}
+        />
+      ) : null}
 
       {formTerbuka ? (
         <Modal
@@ -368,5 +395,291 @@ export default function Master() {
         </Modal>
       ) : null}
     </div>
+  );
+}
+
+type SaringAnggota = "semua" | "anggota" | "belum" | "lain";
+
+function ModalAnggotaKelas({
+  kelas,
+  onTutup,
+  onSelesai,
+}: {
+  kelas: Kelas;
+  onTutup: () => void;
+  onSelesai: (pesan: string) => void | Promise<void>;
+}) {
+  const [daftar, setDaftar] = useState<SiswaAnggotaKelas[]>([]);
+  const [awal, setAwal] = useState<Set<number>>(new Set());
+  const [terpilih, setTerpilih] = useState<Set<number>>(new Set());
+  const [cari, setCari] = useState("");
+  const [saring, setSaring] = useState<SaringAnggota>("semua");
+  const [memuat, setMemuat] = useState(true);
+  const [menyimpan, setMenyimpan] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let batal = false;
+    (async () => {
+      try {
+        const data = await api<{
+          ok: boolean;
+          siswa: SiswaAnggotaKelas[];
+          anggota_ids: number[];
+        }>(`/api/kelas/${kelas.id}/anggota`);
+        if (batal) return;
+        setDaftar(data.siswa);
+        setAwal(new Set(data.anggota_ids));
+        setTerpilih(new Set(data.anggota_ids));
+      } catch (err) {
+        if (!batal) {
+          setError(err instanceof Error ? err.message : "Daftar siswa gagal dimuat.");
+        }
+      } finally {
+        if (!batal) setMemuat(false);
+      }
+    })();
+    return () => {
+      batal = true;
+    };
+  }, [kelas.id]);
+
+  const tampil = useMemo(() => {
+    const kata = cari.trim().toLowerCase();
+    return daftar.filter((siswa) => {
+      if (saring === "anggota" && !awal.has(siswa.id)) return false;
+      if (saring === "belum" && siswa.kelas_id !== null) return false;
+      if (
+        saring === "lain" &&
+        (siswa.kelas_id === null || siswa.kelas_id === kelas.id)
+      ) {
+        return false;
+      }
+      if (!kata) return true;
+      return (
+        siswa.nama.toLowerCase().includes(kata) ||
+        (siswa.nis ?? "").toLowerCase().includes(kata) ||
+        (siswa.nisn ?? "").toLowerCase().includes(kata)
+      );
+    });
+  }, [daftar, cari, saring, awal, kelas.id]);
+
+  const perubahan = useMemo(() => {
+    let masuk = 0;
+    let pindah = 0;
+    let keluar = 0;
+    for (const siswa of daftar) {
+      const dipilih = terpilih.has(siswa.id);
+      if (dipilih && !awal.has(siswa.id)) {
+        if (siswa.kelas_id === null) masuk += 1;
+        else pindah += 1;
+      }
+      if (!dipilih && awal.has(siswa.id)) keluar += 1;
+    }
+    return { masuk, pindah, keluar, total: masuk + pindah + keluar };
+  }, [daftar, terpilih, awal]);
+
+  function alih(id: number, dipilih: boolean) {
+    setTerpilih((sebelum) => {
+      const berikut = new Set(sebelum);
+      if (dipilih) berikut.add(id);
+      else berikut.delete(id);
+      return berikut;
+    });
+  }
+
+  function pilihSemuaTampil() {
+    setTerpilih((sebelum) => {
+      const berikut = new Set(sebelum);
+      for (const siswa of tampil) berikut.add(siswa.id);
+      return berikut;
+    });
+  }
+
+  async function simpan() {
+    if (perubahan.keluar + perubahan.pindah > 0) {
+      const rincian = [
+        perubahan.pindah > 0
+          ? `${perubahan.pindah} siswa pindah dari kelas lain`
+          : "",
+        perubahan.keluar > 0
+          ? `${perubahan.keluar} siswa keluar dari kelas ini`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" dan ");
+      if (!window.confirm(`Simpan perubahan anggota "${kelas.nama}"? ${rincian}.`)) {
+        return;
+      }
+    }
+    setError("");
+    setMenyimpan(true);
+    try {
+      const data = await api<{ ok: boolean; message: string }>(
+        `/api/kelas/${kelas.id}/anggota`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ siswa_ids: [...terpilih] }),
+        },
+      );
+      await onSelesai(data.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Anggota kelas gagal disimpan.");
+    } finally {
+      setMenyimpan(false);
+    }
+  }
+
+  const chip = (kunci: SaringAnggota, teks: string) => (
+    <button
+      key={kunci}
+      type="button"
+      onClick={() => setSaring(kunci)}
+      className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+        saring === kunci
+          ? "bg-yellow-400 text-gray-900"
+          : "bg-gray-100 text-gray-600 hover:text-gray-900"
+      }`}
+    >
+      {teks}
+    </button>
+  );
+
+  return (
+    <Modal judul={`Anggota ${kelas.nama}`} onTutup={onTutup} lebar="max-w-2xl">
+      <div className="space-y-3">
+        <p className="text-sm leading-6 text-gray-600">
+          Centang siswa untuk masuk ke kelas ini, lepas centang untuk keluar.
+          Siswa berlabel kelas lain akan <strong>pindah</strong> ke kelas ini
+          setelah disimpan.
+        </p>
+        <PesanError pesan={error} />
+        <input
+          className={inputClass}
+          placeholder="Cari nama, NIS, atau NISN..."
+          value={cari}
+          onChange={(event) => setCari(event.target.value)}
+        />
+        <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+          {chip("semua", "Semua siswa")}
+          {chip("anggota", "Anggota saat ini")}
+          {chip("belum", "Belum berkelas")}
+          {chip("lain", "Dari kelas lain")}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-sm text-gray-600">
+          <button type="button" className={tombolKecil} onClick={pilihSemuaTampil}>
+            Pilih semua tampil ({tampil.length})
+          </button>
+          <button
+            type="button"
+            className={tombolKecil}
+            onClick={() => setTerpilih(new Set())}
+          >
+            Kosongkan pilihan
+          </button>
+          <span className="ml-auto font-semibold text-gray-900">
+            {terpilih.size} siswa terpilih
+          </span>
+        </div>
+
+        {memuat ? (
+          <p className="rounded-xl border border-gray-200 p-4 text-sm text-gray-500">
+            Memuat daftar siswa...
+          </p>
+        ) : tampil.length === 0 ? (
+          <p className="rounded-xl border border-gray-200 p-4 text-sm leading-6 text-gray-500">
+            Tidak ada siswa yang cocok dengan pencarian/saringan ini.
+          </p>
+        ) : (
+          <ul className="max-h-[46vh] divide-y divide-gray-100 overflow-y-auto rounded-xl border border-gray-200">
+            {tampil.map((siswa) => {
+              const dipilih = terpilih.has(siswa.id);
+              const anggotaAwal = awal.has(siswa.id);
+              return (
+                <li key={siswa.id}>
+                  <label
+                    className={`flex min-h-[54px] cursor-pointer items-center gap-3 px-3 py-2 transition ${
+                      dipilih ? "bg-yellow-50" : "hover:bg-gray-50"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={dipilih}
+                      onChange={(event) => alih(siswa.id, event.target.checked)}
+                      className="h-6 w-6 shrink-0 accent-yellow-500"
+                      aria-label={`Pilih ${siswa.nama}`}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span
+                        className="block truncate text-sm font-semibold text-gray-900"
+                        title={siswa.nama}
+                      >
+                        {siswa.nama}
+                      </span>
+                      <span className="block truncate text-xs text-gray-500">
+                        {[
+                          siswa.nis ? `NIS ${siswa.nis}` : "",
+                          siswa.nisn ? `NISN ${siswa.nisn}` : "",
+                          siswa.jenis_kelamin === "L"
+                            ? "Laki-laki"
+                            : siswa.jenis_kelamin === "P"
+                              ? "Perempuan"
+                              : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || "Tanpa NIS/NISN"}
+                      </span>
+                    </span>
+                    <span className="flex shrink-0 flex-col items-end gap-1">
+                      {anggotaAwal ? (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                          Anggota saat ini
+                        </span>
+                      ) : siswa.kelas_nama ? (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                          dari {siswa.kelas_nama}
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-600">
+                          Belum berkelas
+                        </span>
+                      )}
+                      {!siswa.aktif ? (
+                        <span className="rounded-full bg-gray-200 px-2 py-0.5 text-[11px] font-semibold text-gray-600">
+                          Nonaktif
+                        </span>
+                      ) : null}
+                    </span>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        <div className="sticky bottom-0 -mx-5 border-t border-gray-100 bg-white px-5 pb-1 pt-3">
+          <p className="mb-2 text-xs leading-5 text-gray-500">
+            {perubahan.total === 0
+              ? "Belum ada perubahan dari anggota saat ini."
+              : `Perubahan: ${perubahan.masuk} masuk, ${perubahan.pindah} pindah dari kelas lain, ${perubahan.keluar} keluar.`}
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className={`${tombolUtama} flex-1 sm:flex-none`}
+              disabled={memuat || menyimpan || perubahan.total === 0}
+              onClick={simpan}
+            >
+              {menyimpan
+                ? "Menyimpan..."
+                : `Simpan anggota (${terpilih.size} siswa)`}
+            </button>
+            <button type="button" className={tombolKedua} onClick={onTutup}>
+              Batal
+            </button>
+          </div>
+        </div>
+      </div>
+    </Modal>
   );
 }
