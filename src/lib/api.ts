@@ -145,6 +145,8 @@ export type Ustadz = {
   email: string | null;
   mapel_id: number | null;
   mapel_nama: string | null;
+  mapel_ids: number[];
+  mapel_daftar: Array<{ id: number; nama: string; aktif: boolean }>;
   aktif: boolean;
 };
 

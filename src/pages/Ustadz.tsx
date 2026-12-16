@@ -36,7 +36,7 @@ type FormUstadz = {
   jenis_kelamin: string;
   no_hp: string;
   email: string;
-  mapel_id: string;
+  mapel_ids: number[];
   aktif: boolean;
 };
 
@@ -46,7 +46,7 @@ const FORM_KOSONG: FormUstadz = {
   jenis_kelamin: "",
   no_hp: "",
   email: "",
-  mapel_id: "",
+  mapel_ids: [],
   aktif: true,
 };
 
@@ -117,6 +117,15 @@ export default function Ustadz({ pengaturan, saklar }: Props) {
     setForm((sebelumnya) => ({ ...sebelumnya, [kunci]: nilai }));
   }
 
+  function alihMapel(mapelId: number, dicentang: boolean) {
+    setForm((sebelumnya) => ({
+      ...sebelumnya,
+      mapel_ids: dicentang
+        ? [...sebelumnya.mapel_ids, mapelId]
+        : sebelumnya.mapel_ids.filter((id) => id !== mapelId),
+    }));
+  }
+
   function bukaTambah() {
     setSedangEdit(null);
     setForm(FORM_KOSONG);
@@ -131,7 +140,7 @@ export default function Ustadz({ pengaturan, saklar }: Props) {
       jenis_kelamin: ustadz.jenis_kelamin ?? "",
       no_hp: ustadz.no_hp ?? "",
       email: ustadz.email ?? "",
-      mapel_id: ustadz.mapel_id ? String(ustadz.mapel_id) : "",
+      mapel_ids: ustadz.mapel_ids ?? (ustadz.mapel_id ? [ustadz.mapel_id] : []),
       aktif: ustadz.aktif,
     });
     setFormTerbuka(true);
@@ -147,10 +156,7 @@ export default function Ustadz({ pengaturan, saklar }: Props) {
         sedangEdit ? `/api/ustadz/${sedangEdit.id}` : "/api/ustadz",
         {
           method: sedangEdit ? "PUT" : "POST",
-          body: JSON.stringify({
-            ...form,
-            mapel_id: form.mapel_id ? Number(form.mapel_id) : null,
-          }),
+          body: JSON.stringify(form),
         },
       );
       setSukses(data.message);
@@ -432,22 +438,53 @@ export default function Ustadz({ pengaturan, saklar }: Props) {
                 <option value="P">Perempuan</option>
               </select>
             </div>
-            <div>
-              <label className={labelClass} htmlFor="ustadz-mapel">Mapel/program</label>
-              <select
-                id="ustadz-mapel"
-                className={inputClass}
-                value={form.mapel_id}
-                onChange={(e) => ubahForm("mapel_id", e.target.value)}
-              >
-                <option value="">Belum bermapel</option>
-                {mapel.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.nama}
-                    {item.aktif ? "" : " (nonaktif)"}
-                  </option>
-                ))}
-              </select>
+            <div className="sm:col-span-2">
+              <span className={labelClass}>
+                Mapel/program yang diajar (boleh lebih dari satu)
+              </span>
+              {mapel.filter(
+                (item) => item.aktif || form.mapel_ids.includes(item.id),
+              ).length === 0 ? (
+                <p className="rounded-xl border border-dashed border-gray-300 px-3 py-2.5 text-sm text-gray-500">
+                  Belum ada mapel aktif. Buat dulu di menu Kelompok &amp; Mapel.
+                </p>
+              ) : (
+                <div className="grid max-h-48 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
+                  {mapel
+                    .filter(
+                      (item) => item.aktif || form.mapel_ids.includes(item.id),
+                    )
+                    .map((item) => {
+                      const dicentang = form.mapel_ids.includes(item.id);
+                      return (
+                        <label
+                          key={item.id}
+                          className={`flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-sm font-medium ${
+                            dicentang
+                              ? "border-yellow-400 bg-yellow-50 text-gray-900"
+                              : "border-gray-300 bg-white text-gray-700"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={dicentang}
+                            onChange={(e) => alihMapel(item.id, e.target.checked)}
+                            className="h-5 w-5 shrink-0 accent-yellow-500"
+                          />
+                          <span className="min-w-0 truncate">
+                            {item.nama}
+                            {item.aktif ? "" : " (nonaktif)"}
+                          </span>
+                        </label>
+                      );
+                    })}
+                </div>
+              )}
+              <p className="mt-1.5 text-xs text-gray-500">
+                {form.mapel_ids.length === 0
+                  ? "Belum bermapel."
+                  : `${form.mapel_ids.length} mapel dipilih.`}
+              </p>
             </div>
             <div>
               <label className={labelClass} htmlFor="ustadz-hp">No HP</label>

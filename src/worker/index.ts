@@ -909,6 +909,24 @@ async function kelasUmumSiap(db: D1Database): Promise<boolean> {
   return Boolean(tabel && kolom);
 }
 
+// ===== Mapel ustadz centang banyak (migrasi 0006) =====
+// Satu ustadz bisa mengajar lebih dari satu mapel/program. Centangan
+// disimpan di tabel penghubung ustadz_mapel; kolom lama ustadz.mapel_id
+// dipertahankan sebagai mapel pertama agar data lama dan aplikasi sebelum
+// SQL 0006 tetap jalan dengan mapel tunggal.
+
+const PESAN_SQL_0006 =
+  "Mapel ustadz lebih dari satu belum siap. Jalankan dulu isi file migrations/0006_ustadz_mapel.sql sekali di D1 Console, lalu muat ulang halaman ini.";
+
+async function ustadzMapelSiap(db: D1Database): Promise<boolean> {
+  const tabel = await db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ustadz_mapel'",
+    )
+    .first<{ name: string }>();
+  return Boolean(tabel);
+}
+
 function requireKelasUmumSiap() {
   return async (c: Context<{ Bindings: Env; Variables: Variables }>, next: Next) => {
     if (!(await kelasUmumSiap(c.env.DB))) {
@@ -2225,6 +2243,12 @@ app.get(
   },
 );
 
+function hitungUstadzMapel(multiSiap: boolean): string {
+  return multiSiap
+    ? "(SELECT COUNT(*) FROM ustadz_mapel um JOIN ustadz u ON u.id = um.ustadz_id WHERE um.mapel_id = m.id AND u.aktif = 1)"
+    : "(SELECT COUNT(*) FROM ustadz u WHERE u.mapel_id = m.id AND u.aktif = 1)";
+}
+
 app.get("/api/mapel", requireAuth, requireRole(...PERAN_TULIS), async (c) => {
   const cari = (c.req.query("cari") ?? "").trim();
   const where = [saringAktif(c, "m")];
@@ -2234,8 +2258,9 @@ app.get("/api/mapel", requireAuth, requireRole(...PERAN_TULIS), async (c) => {
     const pola = `%${cari}%`;
     bind.push(pola, pola);
   }
+  const multiSiap = await ustadzMapelSiap(c.env.DB);
   const result = await c.env.DB.prepare(
-    `SELECT m.*, (SELECT COUNT(*) FROM ustadz u WHERE u.mapel_id = m.id AND u.aktif = 1) AS jumlah_ustadz
+    `SELECT m.*, ${hitungUstadzMapel(multiSiap)} AS jumlah_ustadz
      FROM mapel m WHERE ${where.join(" AND ")} ORDER BY m.aktif DESC, m.nama COLLATE NOCASE`,
   )
     .bind(...bind)
@@ -2282,7 +2307,7 @@ async function simpanMapel(
       .run();
   }
   const row = await c.env.DB.prepare(
-    `SELECT m.*, (SELECT COUNT(*) FROM ustadz u WHERE u.mapel_id = m.id AND u.aktif = 1) AS jumlah_ustadz
+    `SELECT m.*, ${hitungUstadzMapel(await ustadzMapelSiap(c.env.DB))} AS jumlah_ustadz
      FROM mapel m WHERE m.id = ?`,
   )
     .bind(mapelId)
@@ -2313,13 +2338,24 @@ app.delete("/api/mapel/:id", requireAuth, requireRole(...PERAN_TULIS), requireMe
     .bind(id)
     .first<{ id: number; nama: string }>();
   if (!ada) return c.json({ ok: false, message: "Mapel/program tidak ditemukan." }, 404);
-  await c.env.DB.prepare("UPDATE ustadz SET mapel_id = NULL WHERE mapel_id = ?")
-    .bind(id)
-    .run();
-  await c.env.DB.prepare("DELETE FROM mapel WHERE id = ?").bind(id).run();
+  const pernyataan = [];
+  if (await ustadzMapelSiap(c.env.DB)) {
+    pernyataan.push(
+      c.env.DB.prepare("DELETE FROM ustadz_mapel WHERE mapel_id = ?").bind(id),
+    );
+  }
+  pernyataan.push(
+    c.env.DB.prepare(
+      (await ustadzMapelSiap(c.env.DB))
+        ? "UPDATE ustadz SET mapel_id = (SELECT um.mapel_id FROM ustadz_mapel um WHERE um.ustadz_id = ustadz.id ORDER BY um.mapel_id LIMIT 1) WHERE mapel_id = ?"
+        : "UPDATE ustadz SET mapel_id = NULL WHERE mapel_id = ?",
+    ).bind(id),
+    c.env.DB.prepare("DELETE FROM mapel WHERE id = ?").bind(id),
+  );
+  await c.env.DB.batch(pernyataan);
   return c.json({
     ok: true,
-    message: `Mapel/program "${ada.nama}" dihapus. Ustadz pengampunya kini belum bermapel.`,
+    message: `Mapel/program "${ada.nama}" dihapus. Centangan mapel ini pada ustadz dibersihkan; data ustadz tetap ada.`,
   });
 });
 
@@ -2376,8 +2412,63 @@ async function lampirkanCabangSiswa(
   return rows.map((row) => ({ ...row, cabang: cabangPublik(peta.get(row.id)) }));
 }
 
-function ustadzPublik(row: UstadzRow) {
-  return { ...row, aktif: row.aktif === 1 };
+type MapelUstadz = { id: number; nama: string; aktif: boolean };
+
+function ustadzPublik(
+  row: UstadzRow & { mapel_daftar?: MapelUstadz[] },
+) {
+  const daftar =
+    row.mapel_daftar ??
+    (row.mapel_id !== null && row.mapel_nama
+      ? [{ id: row.mapel_id, nama: row.mapel_nama, aktif: true }]
+      : []);
+  return {
+    ...row,
+    mapel_id: daftar[0]?.id ?? null,
+    mapel_nama: daftar.length > 0 ? daftar.map((m) => m.nama).join(", ") : null,
+    mapel_ids: daftar.map((m) => m.id),
+    mapel_daftar: daftar,
+    aktif: row.aktif === 1,
+  };
+}
+
+// Lampirkan semua mapel tiap ustadz dengan query agregat sekali jalan
+// (bukan per baris). Sebelum SQL 0006 daftarnya dari kolom lama mapel_id.
+async function lampirkanMapelUstadz(
+  db: D1Database,
+  rows: UstadzRow[],
+  multiSiap: boolean,
+): Promise<Array<UstadzRow & { mapel_daftar: MapelUstadz[] }>> {
+  if (!multiSiap || rows.length === 0) {
+    return rows.map((row) => ({
+      ...row,
+      mapel_daftar:
+        row.mapel_id !== null && row.mapel_nama
+          ? [{ id: row.mapel_id, nama: row.mapel_nama, aktif: true }]
+          : [],
+    }));
+  }
+  const peta = new Map<number, MapelUstadz[]>();
+  const ids = rows.map((row) => row.id);
+  for (let i = 0; i < ids.length; i += 100) {
+    const potong = ids.slice(i, i + 100);
+    const tanda = potong.map(() => "?").join(", ");
+    const result = await db
+      .prepare(
+        `SELECT um.ustadz_id, m.id, m.nama, m.aktif
+         FROM ustadz_mapel um JOIN mapel m ON m.id = um.mapel_id
+         WHERE um.ustadz_id IN (${tanda})
+         ORDER BY m.nama COLLATE NOCASE`,
+      )
+      .bind(...potong)
+      .all<{ ustadz_id: number; id: number; nama: string; aktif: number }>();
+    for (const r of result.results ?? []) {
+      const daftar = peta.get(r.ustadz_id) ?? [];
+      daftar.push({ id: r.id, nama: r.nama, aktif: r.aktif === 1 });
+      peta.set(r.ustadz_id, daftar);
+    }
+  }
+  return rows.map((row) => ({ ...row, mapel_daftar: peta.get(row.id) ?? [] }));
 }
 
 // Sebelum SQL 0005 kolom kelas_umum_id belum ada; pilihan dinamis membuat
@@ -2438,20 +2529,34 @@ function joinSiswa(kelasUmumAda: boolean): string {
     : "LEFT JOIN kelas k ON k.id = s.kelas_id";
 }
 
-function saringUstadz(c: Context) {
+function saringUstadz(c: Context, multiSiap: boolean) {
   const cari = (c.req.query("cari") ?? "").trim();
   const mapelId = c.req.query("mapel_id");
   const where = [saringAktif(c, "u")];
   const bind: unknown[] = [];
   if (cari) {
-    where.push("(u.nama LIKE ? OR u.nip_nuptk LIKE ? OR u.email LIKE ? OR m.nama LIKE ?)");
     const pola = `%${cari}%`;
+    if (multiSiap) {
+      where.push(
+        "(u.nama LIKE ? OR u.nip_nuptk LIKE ? OR u.email LIKE ? OR EXISTS (SELECT 1 FROM ustadz_mapel um JOIN mapel m ON m.id = um.mapel_id WHERE um.ustadz_id = u.id AND m.nama LIKE ?))",
+      );
+    } else {
+      where.push("(u.nama LIKE ? OR u.nip_nuptk LIKE ? OR u.email LIKE ? OR m.nama LIKE ?)");
+    }
     bind.push(pola, pola, pola, pola);
   }
   if (mapelId === "tanpa") {
-    where.push("u.mapel_id IS NULL");
+    where.push(
+      multiSiap
+        ? "NOT EXISTS (SELECT 1 FROM ustadz_mapel um WHERE um.ustadz_id = u.id)"
+        : "u.mapel_id IS NULL",
+    );
   } else if (mapelId && Number.isInteger(Number(mapelId))) {
-    where.push("u.mapel_id = ?");
+    where.push(
+      multiSiap
+        ? "EXISTS (SELECT 1 FROM ustadz_mapel um WHERE um.ustadz_id = u.id AND um.mapel_id = ?)"
+        : "u.mapel_id = ?",
+    );
     bind.push(Number(mapelId));
   }
   return { where: where.join(" AND "), bind };
@@ -2724,7 +2829,8 @@ app.delete("/api/siswa/:id", requireAuth, requireRole(...PERAN_TULIS), async (c)
 });
 
 app.get("/api/ustadz", requireAuth, requireRole(...PERAN_TULIS), async (c) => {
-  const { where, bind } = saringUstadz(c);
+  const multiSiap = await ustadzMapelSiap(c.env.DB);
+  const { where, bind } = saringUstadz(c, multiSiap);
   const { halaman, perHalaman, offset } = paginasi(c);
   const totalRow = await c.env.DB.prepare(
     `SELECT COUNT(*) AS jumlah FROM ustadz u LEFT JOIN mapel m ON m.id = u.mapel_id WHERE ${where}`,
@@ -2737,22 +2843,33 @@ app.get("/api/ustadz", requireAuth, requireRole(...PERAN_TULIS), async (c) => {
   )
     .bind(...bind, perHalaman, offset)
     .all<UstadzRow>();
+  const denganMapel = await lampirkanMapelUstadz(
+    c.env.DB,
+    result.results ?? [],
+    multiSiap,
+  );
   return c.json({
     ok: true,
-    ustadz: (result.results ?? []).map(ustadzPublik),
+    ustadz: denganMapel.map(ustadzPublik),
     paginasi: hasilPaginasi(totalRow?.jumlah ?? 0, halaman, perHalaman),
   });
 });
 
 async function daftarUstadzSemua(c: Context<{ Bindings: Env; Variables: Variables }>) {
-  const { where, bind } = saringUstadz(c);
+  const multiSiap = await ustadzMapelSiap(c.env.DB);
+  const { where, bind } = saringUstadz(c, multiSiap);
   const result = await c.env.DB.prepare(
     `${PILIH_USTADZ} WHERE ${where}
      ORDER BY u.aktif DESC, u.nama COLLATE NOCASE LIMIT 5000`,
   )
     .bind(...bind)
     .all<UstadzRow>();
-  return (result.results ?? []).map(ustadzPublik);
+  const denganMapel = await lampirkanMapelUstadz(
+    c.env.DB,
+    result.results ?? [],
+    multiSiap,
+  );
+  return denganMapel.map(ustadzPublik);
 }
 
 app.get(
@@ -2777,9 +2894,28 @@ type UstadzInput = {
   jenis_kelamin: "L" | "P" | null;
   no_hp: string | null;
   email: string | null;
-  mapel_id: number | null;
+  // Semua mapel yang dicentang; mapel pertama juga ditulis ke kolom lama
+  // ustadz.mapel_id untuk kompatibilitas sebelum SQL 0006.
+  mapel_ids: number[];
   aktif: boolean;
 };
+
+function bacaMapelIds(body: JsonBody | null): number[] | undefined {
+  if (Array.isArray(body?.mapel_ids)) {
+    const ids: number[] = [];
+    for (const nilai of body.mapel_ids) {
+      const id = Number(nilai);
+      if (!Number.isInteger(id) || id < 1) return undefined;
+      if (!ids.includes(id)) ids.push(id);
+    }
+    return ids.length > 100 ? undefined : ids;
+  }
+  if (body?.mapel_ids !== undefined && body?.mapel_ids !== null) return undefined;
+  // Bentuk lama: satu mapel_id.
+  const tunggal = idOpsional(body?.mapel_id);
+  if (tunggal === undefined) return undefined;
+  return tunggal === null ? [] : [tunggal];
+}
 
 function bacaUstadzInput(body: JsonBody | null): { input?: UstadzInput; error?: string } {
   const nama = teksWajib(body?.nama, 120);
@@ -2788,8 +2924,8 @@ function bacaUstadzInput(body: JsonBody | null): { input?: UstadzInput; error?: 
   if (jenisKelamin === undefined) {
     return { error: "Jenis kelamin harus L (laki-laki) atau P (perempuan)." };
   }
-  const mapelId = idOpsional(body?.mapel_id);
-  if (mapelId === undefined) return { error: "Pilihan mapel/program tidak valid." };
+  const mapelIds = bacaMapelIds(body);
+  if (mapelIds === undefined) return { error: "Pilihan mapel/program tidak valid." };
   const email = teksOpsional(body?.email, 120);
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return { error: "Format email tidak valid." };
@@ -2801,7 +2937,7 @@ function bacaUstadzInput(body: JsonBody | null): { input?: UstadzInput; error?: 
       jenis_kelamin: jenisKelamin,
       no_hp: teksOpsional(body?.no_hp, 30),
       email,
-      mapel_id: mapelId,
+      mapel_ids: mapelIds,
       aktif: aktifDari(body?.aktif),
     },
   };
@@ -2812,12 +2948,15 @@ async function periksaUstadz(
   input: UstadzInput,
   kecualiId: number | null,
 ): Promise<string | null> {
-  if (input.mapel_id !== null) {
-    const mapel = await db
-      .prepare("SELECT id FROM mapel WHERE id = ?")
-      .bind(input.mapel_id)
-      .first<{ id: number }>();
-    if (!mapel) return "Mapel/program yang dipilih tidak ditemukan.";
+  if (input.mapel_ids.length > 0) {
+    const tanda = input.mapel_ids.map(() => "?").join(", ");
+    const ditemukan = await db
+      .prepare(`SELECT id FROM mapel WHERE id IN (${tanda})`)
+      .bind(...input.mapel_ids)
+      .all<{ id: number }>();
+    if ((ditemukan.results ?? []).length !== input.mapel_ids.length) {
+      return "Mapel/program yang dipilih tidak ditemukan.";
+    }
   }
   if (input.nip_nuptk) {
     const duplikat = await db
@@ -2844,7 +2983,7 @@ function pernyataanTulisUstadz(
     input.jenis_kelamin,
     input.no_hp,
     input.email,
-    input.mapel_id,
+    input.mapel_ids[0] ?? null,
     input.aktif ? 1 : 0,
   ];
   if (id === null) {
@@ -2868,9 +3007,24 @@ async function tulisUstadz(
   db: D1Database,
   input: UstadzInput,
   id: number | null,
+  multiSiap = false,
 ): Promise<number> {
   const result = await pernyataanTulisUstadz(db, input, id).run();
-  return id ?? Number(result.meta.last_row_id);
+  const ustadzId = id ?? Number(result.meta.last_row_id);
+  if (multiSiap) {
+    const pernyataan: D1PreparedStatement[] = [
+      db.prepare("DELETE FROM ustadz_mapel WHERE ustadz_id = ?").bind(ustadzId),
+      ...input.mapel_ids.map((mapelId) =>
+        db
+          .prepare("INSERT OR IGNORE INTO ustadz_mapel (ustadz_id, mapel_id) VALUES (?, ?)")
+          .bind(ustadzId, mapelId),
+      ),
+    ];
+    for (let i = 0; i < pernyataan.length; i += 100) {
+      await db.batch(pernyataan.slice(i, i + 100));
+    }
+  }
+  return ustadzId;
 }
 
 async function simpanUstadz(
@@ -2885,16 +3039,23 @@ async function simpanUstadz(
   }
   const { input, error } = bacaUstadzInput(await readJson(c));
   if (error || !input) return c.json({ ok: false, message: error }, 400);
+  const multiSiap = await ustadzMapelSiap(c.env.DB);
+  if (!multiSiap && input.mapel_ids.length > 1) {
+    return c.json({ ok: false, kode: "sql_0006_belum", message: PESAN_SQL_0006 }, 503);
+  }
   const masalah = await periksaUstadz(c.env.DB, input, id);
   if (masalah) return c.json({ ok: false, message: masalah }, 409);
-  const ustadzId = await tulisUstadz(c.env.DB, input, id);
+  const ustadzId = await tulisUstadz(c.env.DB, input, id, multiSiap);
   const row = await c.env.DB.prepare(`${PILIH_USTADZ} WHERE u.id = ?`)
     .bind(ustadzId)
     .first<UstadzRow>();
+  const denganMapel = row
+    ? await lampirkanMapelUstadz(c.env.DB, [row], multiSiap)
+    : [];
   return c.json(
     {
       ok: true,
-      ustadz: row ? ustadzPublik(row) : null,
+      ustadz: denganMapel[0] ? ustadzPublik(denganMapel[0]) : null,
       message: id === null ? "Data ustadz ditambahkan." : "Data ustadz diperbarui.",
     },
     id === null ? 201 : 200,
@@ -2917,7 +3078,14 @@ app.delete("/api/ustadz/:id", requireAuth, requireRole(...PERAN_TULIS), async (c
     .bind(id)
     .first<{ id: number; nama: string }>();
   if (!ada) return c.json({ ok: false, message: "Data ustadz tidak ditemukan." }, 404);
-  await c.env.DB.prepare("DELETE FROM ustadz WHERE id = ?").bind(id).run();
+  const pernyataan = [];
+  if (await ustadzMapelSiap(c.env.DB)) {
+    pernyataan.push(
+      c.env.DB.prepare("DELETE FROM ustadz_mapel WHERE ustadz_id = ?").bind(id),
+    );
+  }
+  pernyataan.push(c.env.DB.prepare("DELETE FROM ustadz WHERE id = ?").bind(id));
+  await c.env.DB.batch(pernyataan);
   return c.json({ ok: true, message: `Data ustadz "${ada.nama}" dihapus.` });
 });
 
@@ -3293,6 +3461,7 @@ app.post(
 );
 
 async function nilaiImportUstadz(db: D1Database, rows: JsonBody[]) {
+  const multiSiap = await ustadzMapelSiap(db);
   const mapelRows = await db
     .prepare("SELECT id, nama FROM mapel")
     .all<{ id: number; nama: string }>();
@@ -3303,14 +3472,32 @@ async function nilaiImportUstadz(db: D1Database, rows: JsonBody[]) {
   // Sama seperti import siswa: ambil ustadz yang sudah ada sekali jalan,
   // jangan query per baris (batas query D1 per permintaan Worker).
   const ustadzRows = await db
-    .prepare("SELECT id, nama, nip_nuptk FROM ustadz")
-    .all<{ id: number; nama: string; nip_nuptk: string | null }>();
+    .prepare("SELECT id, nama, nip_nuptk, mapel_id FROM ustadz")
+    .all<{
+      id: number;
+      nama: string;
+      nip_nuptk: string | null;
+      mapel_id: number | null;
+    }>();
   const ustadzByNip = new Map<string, { id: number; nama: string }>();
   const ustadzByNama = new Map<string, { id: number; nama: string }>();
+  const mapelLamaByUstadz = new Map<number, number[]>();
   for (const row of ustadzRows.results ?? []) {
     if (row.nip_nuptk) ustadzByNip.set(row.nip_nuptk, row);
     const kunciNama = row.nama.trim().toLowerCase();
     if (!ustadzByNama.has(kunciNama)) ustadzByNama.set(kunciNama, row);
+    mapelLamaByUstadz.set(row.id, row.mapel_id !== null ? [row.mapel_id] : []);
+  }
+  if (multiSiap) {
+    const pasangan = await db
+      .prepare("SELECT ustadz_id, mapel_id FROM ustadz_mapel ORDER BY mapel_id")
+      .all<{ ustadz_id: number; mapel_id: number }>();
+    for (const row of ustadzRows.results ?? []) mapelLamaByUstadz.set(row.id, []);
+    for (const pasanganRow of pasangan.results ?? []) {
+      const daftar = mapelLamaByUstadz.get(pasanganRow.ustadz_id) ?? [];
+      daftar.push(pasanganRow.mapel_id);
+      mapelLamaByUstadz.set(pasanganRow.ustadz_id, daftar);
+    }
   }
   const nipDiFile = new Map<string, number>();
   const hasil: Array<HasilBaris & { input?: UstadzInput; existingId?: number }> = [];
@@ -3318,22 +3505,60 @@ async function nilaiImportUstadz(db: D1Database, rows: JsonBody[]) {
   for (const [index, row] of rows.entries()) {
     const baris = Number(row.baris) || index + 2;
     const namaTampil = teksWajib(row.nama, 120) || "(tanpa nama)";
-    const mapelNama = teksWajib(row.mapel_nama, 100);
-    let mapelId: unknown = row.mapel_id;
-    if (mapelNama) {
-      const ditemukan = mapelByNama.get(mapelNama.toLowerCase());
-      if (!ditemukan) {
+    // Kolom Mapel/Program boleh berisi banyak nama dipisah koma atau
+    // titik koma, misalnya "Tahfidz, Bahasa Arab".
+    const mapelNamaMentah =
+      typeof row.mapel_nama === "string" ? row.mapel_nama : "";
+    const namaMapel = [
+      ...new Map(
+        mapelNamaMentah
+          .split(/[,;]/)
+          .map((nama) => nama.trim())
+          .filter(Boolean)
+          .map((nama) => [nama.toLowerCase(), nama] as const),
+      ).values(),
+    ];
+    const mapelDiisi = namaMapel.length > 0 || row.mapel_id != null;
+    let mapelIdsBaris: number[] = [];
+    if (namaMapel.length > 0) {
+      const tidakDikenal = namaMapel.filter(
+        (nama) => !mapelByNama.has(nama.toLowerCase()),
+      );
+      if (tidakDikenal.length > 0) {
         hasil.push({
           baris,
           nama: namaTampil,
           status: "bermasalah",
-          pesan: `Mapel/program "${mapelNama}" belum ada di menu Kelompok & Mapel. Buat dulu mapelnya atau kosongkan kolom ini.`,
+          pesan: `Mapel/program ${tidakDikenal.map((nama) => `"${nama}"`).join(", ")} belum ada di menu Kelompok & Mapel. Buat dulu mapelnya atau kosongkan kolom ini.`,
         });
         continue;
       }
-      mapelId = ditemukan;
+      mapelIdsBaris = namaMapel.map(
+        (nama) => mapelByNama.get(nama.toLowerCase()) as number,
+      );
+    } else if (row.mapel_id != null) {
+      const tunggal = idOpsional(row.mapel_id);
+      if (tunggal === undefined) {
+        hasil.push({
+          baris,
+          nama: namaTampil,
+          status: "bermasalah",
+          pesan: "Pilihan mapel/program tidak valid.",
+        });
+        continue;
+      }
+      mapelIdsBaris = tunggal === null ? [] : [tunggal];
     }
-    const { input, error } = bacaUstadzInput({ ...row, mapel_id: mapelId });
+    if (!multiSiap && mapelIdsBaris.length > 1) {
+      hasil.push({
+        baris,
+        nama: namaTampil,
+        status: "bermasalah",
+        pesan: PESAN_SQL_0006,
+      });
+      continue;
+    }
+    const { input, error } = bacaUstadzInput({ ...row, mapel_ids: mapelIdsBaris });
     if (error || !input) {
       hasil.push({ baris, nama: namaTampil, status: "bermasalah", pesan: error ?? "Data tidak valid." });
       continue;
@@ -3358,7 +3583,7 @@ async function nilaiImportUstadz(db: D1Database, rows: JsonBody[]) {
       if (cocok) existingId = cocok.id;
     }
     let masalah: string | null = null;
-    if (input.mapel_id !== null && !mapelIds.has(input.mapel_id)) {
+    if (input.mapel_ids.some((id) => !mapelIds.has(id))) {
       masalah = "Mapel/program yang dipilih tidak ditemukan.";
     } else if (input.nip_nuptk) {
       const duplikat = ustadzByNip.get(input.nip_nuptk);
@@ -3369,6 +3594,13 @@ async function nilaiImportUstadz(db: D1Database, rows: JsonBody[]) {
     if (masalah) {
       hasil.push({ baris, nama: input.nama, status: "bermasalah", pesan: masalah });
       continue;
+    }
+    // Kolom Mapel kosong pada ustadz lama TIDAK menghapus mapel lama
+    // (sama seperti kolom Kelompok/Kelas Umum pada import siswa);
+    // mengosongkan mapel dilakukan lewat centang di form. Pada ustadz
+    // baru, kosong berarti belum bermapel.
+    if (existingId && !mapelDiisi) {
+      input.mapel_ids = mapelLamaByUstadz.get(existingId) ?? [];
     }
     hasil.push({
       baris,
@@ -3381,7 +3613,7 @@ async function nilaiImportUstadz(db: D1Database, rows: JsonBody[]) {
       existingId,
     });
   }
-  return hasil;
+  return { hasil, multiSiap };
 }
 
 app.post(
@@ -3397,7 +3629,7 @@ app.post(
         400,
       );
     }
-    const hasil = await nilaiImportUstadz(c.env.DB, rows);
+    const { hasil } = await nilaiImportUstadz(c.env.DB, rows);
     return c.json({
       ok: true,
       ringkasan: ringkasanImport(hasil),
@@ -3419,7 +3651,7 @@ app.post(
         400,
       );
     }
-    const hasil = await nilaiImportUstadz(c.env.DB, rows);
+    const { hasil, multiSiap } = await nilaiImportUstadz(c.env.DB, rows);
     let ditambah = 0;
     let diperbarui = 0;
     const pernyataan: D1PreparedStatement[] = [];
@@ -3431,6 +3663,41 @@ app.post(
     }
     for (let i = 0; i < pernyataan.length; i += 100) {
       await c.env.DB.batch(pernyataan.slice(i, i + 100));
+    }
+    if (multiSiap) {
+      // Samakan centangan mapel: id ustadz baru dibaca sekali jalan
+      // (cocokkan NIP/NUPTK atau nama), lalu tulis batch per 100.
+      const semua = await c.env.DB.prepare(
+        "SELECT id, nama, nip_nuptk FROM ustadz",
+      ).all<{ id: number; nama: string; nip_nuptk: string | null }>();
+      const byNip = new Map<string, number>();
+      const byNama = new Map<string, number>();
+      for (const row of semua.results ?? []) {
+        if (row.nip_nuptk) byNip.set(row.nip_nuptk, row.id);
+        const kunci = row.nama.trim().toLowerCase();
+        if (!byNama.has(kunci)) byNama.set(kunci, row.id);
+      }
+      const pasangan: D1PreparedStatement[] = [];
+      for (const item of hasil) {
+        if (item.status === "bermasalah" || !item.input) continue;
+        const ustadzId =
+          item.existingId ??
+          (item.input.nip_nuptk
+            ? byNip.get(item.input.nip_nuptk)
+            : byNama.get(item.input.nama.trim().toLowerCase()));
+        if (!ustadzId) continue;
+        pasangan.push(
+          c.env.DB.prepare("DELETE FROM ustadz_mapel WHERE ustadz_id = ?").bind(ustadzId),
+          ...item.input.mapel_ids.map((mapelId) =>
+            c.env.DB
+              .prepare("INSERT OR IGNORE INTO ustadz_mapel (ustadz_id, mapel_id) VALUES (?, ?)")
+              .bind(ustadzId, mapelId),
+          ),
+        );
+      }
+      for (let i = 0; i < pasangan.length; i += 100) {
+        await c.env.DB.batch(pasangan.slice(i, i + 100));
+      }
     }
     const gagal = hasil.filter((h) => h.status === "bermasalah");
     return c.json({
