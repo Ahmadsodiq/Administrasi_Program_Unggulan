@@ -11,6 +11,8 @@ type Hitungan = {
   siswa: number;
   ustadz: number;
   kelas: number;
+  kelompok: number;
+  kelas_umum: number | null;
   mapel: number;
   pengguna: number;
   non_muqim: number | null;
@@ -35,7 +37,8 @@ const KARTU: Array<{
     keterangan: "Siswa non muqim aktif",
   },
   { kunci: "ustadz", label: "Ustadz/Guru", keterangan: "Pengajar aktif program sore" },
-  { kunci: "kelas", label: "Kelas/Kelompok", keterangan: "Kelompok belajar aktif" },
+  { kunci: "kelas_umum", label: "Kelas Umum", keterangan: "Kelas pagi dan Aliyah aktif" },
+  { kunci: "kelompok", label: "Kelompok", keterangan: "Kelompok unggulan aktif" },
   { kunci: "mapel", label: "Mapel/Program", keterangan: "Mata pelajaran atau program aktif" },
 ];
 
@@ -71,7 +74,7 @@ export default function Dashboard({ user, pengaturan, saklar }: Props) {
           </p>
           <h2 className="mt-1 text-2xl font-bold">Assalamu'alaikum, {user.nama}</h2>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-gray-300">
-            {pengaturan.nama_aplikasi} sudah berjalan. Data master, siswa, dan ustadz dapat
+            {pengaturan.nama_aplikasi} sudah berjalan. Data kelas, kelompok, siswa, dan ustadz dapat
             diisi dari menu Data, lengkap dengan import dan export Excel.
           </p>
         </div>
@@ -83,7 +86,7 @@ export default function Dashboard({ user, pengaturan, saklar }: Props) {
         </div>
       ) : null}
 
-      <section className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <section className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
         {KARTU.map((kartu) => (
           <article
             key={kartu.kunci}
@@ -96,7 +99,11 @@ export default function Dashboard({ user, pengaturan, saklar }: Props) {
             <p className="mt-1 text-xs leading-5 text-gray-500">
               {kartu.kunci === "non_muqim" && hitungan && hitungan.non_muqim === null
                 ? "Jalankan SQL 0002 dulu"
-                : kartu.keterangan}
+                : kartu.kunci === "kelas_umum" &&
+                    hitungan &&
+                    hitungan.kelas_umum === null
+                  ? "Jalankan SQL 0005 dulu"
+                  : kartu.keterangan}
             </p>
           </article>
         ))}
@@ -132,7 +139,7 @@ export default function Dashboard({ user, pengaturan, saklar }: Props) {
                       </p>
                       <p className="mt-1 text-xs leading-5 text-gray-600">
                         {r
-                          ? `${r.kelas_sudah} dari ${totalKelas ?? "—"} kelas sudah diabsen`
+                          ? `${r.kelas_sudah} dari ${totalKelas ?? "—"} kelompok sudah diabsen`
                           : "Memuat..."}
                       </p>
                       <p className="text-xs leading-5 text-gray-600">
@@ -162,7 +169,7 @@ export default function Dashboard({ user, pengaturan, saklar }: Props) {
         <article className="rounded-2xl border border-yellow-200 bg-yellow-50 p-5 shadow-sm">
           <h3 className="font-semibold text-gray-900">Tahap berikutnya</h3>
           <p className="mt-3 text-sm leading-6 text-gray-700">
-            Absensi Pagi, Sore, dan Malam sudah dapat diisi per kelas mengikuti
+            Absensi Pagi, Sore, dan Malam sudah dapat diisi per kelompok mengikuti
             cabang hari itu. Tahap berikutnya adalah Jadwal.
           </p>
         </article>

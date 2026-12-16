@@ -156,7 +156,8 @@ export default function NonMuqim({ user, pengaturan, saklar }: Props) {
         item.nama.toLowerCase().includes(kata) ||
         (item.nis ?? "").toLowerCase().includes(kata) ||
         (item.nisn ?? "").toLowerCase().includes(kata) ||
-        (item.kelas_nama ?? "").toLowerCase().includes(kata),
+        (item.kelompok_nama ?? "").toLowerCase().includes(kata) ||
+        (item.kelas_umum_nama ?? "").toLowerCase().includes(kata),
     );
   }, [baris, cari]);
 
@@ -268,11 +269,12 @@ export default function NonMuqim({ user, pengaturan, saklar }: Props) {
         namaMadrasah: pengaturan.nama_madrasah,
         tahunAjaran: pengaturan.tahun_ajaran,
         semester: pengaturan.semester,
-        kolom: ["No", "Nama Siswa", "Kelas/Kelompok", "Hadir", "Sakit", "Izin", "Alpa", "Total", "% Hadir"],
+        kolom: ["No", "Nama Siswa", "Kelas Umum", "Kelompok", "Hadir", "Sakit", "Izin", "Alpa", "Total", "% Hadir"],
         baris: data.rekap.map((r, indeks) => [
           String(indeks + 1),
           r.nama,
-          r.kelas_nama ?? "—",
+          r.kelas_umum_nama ?? "—",
+          r.kelompok_nama ?? "—",
           String(r.hadir),
           String(r.sakit),
           String(r.izin),
@@ -363,7 +365,7 @@ export default function NonMuqim({ user, pengaturan, saklar }: Props) {
             </div>
             <input
               className={inputClass}
-              placeholder="Cari nama, NIS, NISN, atau kelas..."
+              placeholder="Cari nama, NIS, NISN, kelas umum, atau kelompok..."
               value={cari}
               onChange={(event) => setCari(event.target.value)}
             />
@@ -407,7 +409,8 @@ export default function NonMuqim({ user, pengaturan, saklar }: Props) {
                         </span>
                         <span className="block truncate text-xs text-gray-500">
                           {[
-                            item.kelas_nama ?? "Belum berkelas",
+                            item.kelas_umum_nama ? `Kelas ${item.kelas_umum_nama}` : "Belum berkelas umum",
+                            item.kelompok_nama ? `Kelompok ${item.kelompok_nama}` : "Belum berkelompok",
                             item.nis ? `NIS ${item.nis}` : "",
                             item.jenis_kelamin === "L"
                               ? "Laki-laki"
@@ -530,7 +533,8 @@ export default function NonMuqim({ user, pengaturan, saklar }: Props) {
                   <tr>
                     <th className="px-3 py-2.5">No</th>
                     <th className="sticky left-0 bg-gray-50 px-3 py-2.5">Nama Siswa</th>
-                    <th className="px-3 py-2.5">Kelas/Kelompok</th>
+                    <th className="px-3 py-2.5">Kelas Umum</th>
+                    <th className="px-3 py-2.5">Kelompok</th>
                     <th className="px-3 py-2.5 text-center">Hadir</th>
                     <th className="px-3 py-2.5 text-center">Sakit</th>
                     <th className="px-3 py-2.5 text-center">Izin</th>
@@ -546,7 +550,8 @@ export default function NonMuqim({ user, pengaturan, saklar }: Props) {
                       <td className="sticky left-0 max-w-[190px] truncate bg-white px-3 py-2.5 font-semibold text-gray-900" title={r.nama}>
                         {r.nama}
                       </td>
-                      <td className="px-3 py-2.5 text-gray-600">{r.kelas_nama ?? "—"}</td>
+                      <td className="px-3 py-2.5 text-gray-600">{r.kelas_umum_nama ?? "—"}</td>
+                      <td className="px-3 py-2.5 text-gray-600">{r.kelompok_nama ?? "—"}</td>
                       <td className="px-3 py-2.5 text-center font-semibold text-emerald-700">{r.hadir}</td>
                       <td className="px-3 py-2.5 text-center text-gray-700">{r.sakit}</td>
                       <td className="px-3 py-2.5 text-center text-gray-700">{r.izin}</td>
@@ -634,7 +639,8 @@ function ModalAturNonMuqim({
         siswa.nama.toLowerCase().includes(kata) ||
         (siswa.nis ?? "").toLowerCase().includes(kata) ||
         (siswa.nisn ?? "").toLowerCase().includes(kata) ||
-        (siswa.kelas_nama ?? "").toLowerCase().includes(kata)
+        (siswa.kelompok_nama ?? "").toLowerCase().includes(kata) ||
+        (siswa.kelas_umum_nama ?? "").toLowerCase().includes(kata)
       );
     });
   }, [daftar, cari, saring, awal]);
@@ -699,7 +705,7 @@ function ModalAturNonMuqim({
         <PesanError pesan={error} />
         <input
           className={inputClass}
-          placeholder="Cari nama, NIS, NISN, atau kelas..."
+          placeholder="Cari nama, NIS, NISN, kelas umum, atau kelompok..."
           value={cari}
           onChange={(event) => setCari(event.target.value)}
         />
@@ -770,7 +776,8 @@ function ModalAturNonMuqim({
                       </span>
                       <span className="block truncate text-xs text-gray-500">
                         {[
-                          siswa.kelas_nama ?? "Belum berkelas",
+                          siswa.kelas_umum_nama ? `Kelas ${siswa.kelas_umum_nama}` : "Belum berkelas umum",
+                          siswa.kelompok_nama ? `Kelompok ${siswa.kelompok_nama}` : "Belum berkelompok",
                           siswa.nis ? `NIS ${siswa.nis}` : "",
                           siswa.nisn ? `NISN ${siswa.nisn}` : "",
                         ]

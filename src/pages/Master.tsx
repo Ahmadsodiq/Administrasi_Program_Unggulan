@@ -52,7 +52,7 @@ export default function Master() {
       setMapel(dataMapel.mapel);
       setError("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Data master gagal dimuat.");
+      setError(err instanceof Error ? err.message : "Data kelompok gagal dimuat.");
     } finally {
       setMemuat(false);
     }
@@ -112,7 +112,7 @@ export default function Master() {
   }
 
   async function hapus(item: Kelas | Mapel) {
-    const label = tab === "kelas" ? "kelas/kelompok" : "mapel/program";
+    const label = tab === "kelas" ? "kelompok" : "mapel/program";
     if (!window.confirm(`Hapus ${label} "${item.nama}"?`)) return;
     setError("");
     setSukses("");
@@ -163,7 +163,7 @@ export default function Master() {
           <div className="flex rounded-xl bg-gray-100 p-1">
             {(
               [
-                ["kelas", "Kelas/Kelompok"],
+                ["kelas", "Kelompok"],
                 ["mapel", "Mapel/Program"],
               ] as Array<[Tab, string]>
             ).map(([kunci, teks]) => (
@@ -182,14 +182,14 @@ export default function Master() {
             ))}
           </div>
           <button type="button" className={`${tombolUtama} ml-auto`} onClick={bukaTambah}>
-            + Tambah {tab === "kelas" ? "Kelas" : "Mapel"}
+            + Tambah {tab === "kelas" ? "Kelompok" : "Mapel"}
           </button>
         </div>
         <input
           className={`${inputClass} mt-4`}
           placeholder={
             tab === "kelas"
-              ? "Cari nama kelas, tingkat, atau wali kelas..."
+              ? "Cari nama kelompok, tingkat, atau pembina..."
               : "Cari nama mapel/program atau kode..."
           }
           value={cari}
@@ -197,7 +197,7 @@ export default function Master() {
         />
         <p className="mt-3 text-sm leading-6 text-gray-500">
           {tab === "kelas"
-            ? "Kelas/kelompok di sini menjadi pilihan pada data siswa dan kolom Kelas/Kelompok saat import Excel."
+            ? "Kelompok pembelajaran unggulan di sini menjadi pilihan pada data siswa dan kolom Kelompok saat import Excel. Absensi Pagi/Sore/Malam mengikuti kelompok ini. Kelas umum pagi diatur di menu Kelas."
             : "Mapel/program di sini menjadi pilihan pada data ustadz dan kolom Mapel/Program saat import Excel."}
         </p>
       </section>
@@ -207,10 +207,10 @@ export default function Master() {
 
       <section className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
         {memuat ? (
-          <p className="p-5 text-sm text-gray-500">Memuat data master...</p>
+          <p className="p-5 text-sm text-gray-500">Memuat data kelompok...</p>
         ) : daftar.length === 0 ? (
           <p className="p-5 text-sm leading-6 text-gray-500">
-            Belum ada data {tab === "kelas" ? "kelas/kelompok" : "mapel/program"}.
+            Belum ada data {tab === "kelas" ? "kelompok" : "mapel/program"}.
             Klik tombol tambah untuk membuat yang pertama.
           </p>
         ) : (
@@ -225,7 +225,7 @@ export default function Master() {
                   <th className="px-4 py-3">Nama</th>
                   <th className="px-4 py-3">{tab === "kelas" ? "Tingkat" : "Kode"}</th>
                   <th className="px-4 py-3">
-                    {tab === "kelas" ? "Wali Kelas" : "Ustadz Pengampu"}
+                    {tab === "kelas" ? "Pembina" : "Ustadz Pengampu"}
                   </th>
                   <th className="px-4 py-3">
                     {tab === "kelas" ? "Siswa Aktif" : "Status"}
@@ -333,20 +333,20 @@ export default function Master() {
 
       {formTerbuka ? (
         <Modal
-          judul={`${sedangEdit ? "Ubah" : "Tambah"} ${tab === "kelas" ? "Kelas/Kelompok" : "Mapel/Program"}`}
+          judul={`${sedangEdit ? "Ubah" : "Tambah"} ${tab === "kelas" ? "Kelompok" : "Mapel/Program"}`}
           onTutup={() => setFormTerbuka(false)}
         >
           <form onSubmit={simpan} className="space-y-4">
             <div>
               <label className={labelClass} htmlFor="master-nama">
-                Nama {tab === "kelas" ? "kelas/kelompok" : "mapel/program"} *
+                Nama {tab === "kelas" ? "kelompok" : "mapel/program"} *
               </label>
               <input
                 id="master-nama"
                 className={inputClass}
                 value={nama}
                 onChange={(event) => setNama(event.target.value)}
-                placeholder={tab === "kelas" ? "Contoh: 7A Unggulan" : "Contoh: Tahfidz"}
+                placeholder={tab === "kelas" ? "Contoh: Tahfidz A" : "Contoh: Tahfidz"}
                 required
               />
             </div>
@@ -366,14 +366,14 @@ export default function Master() {
                 </div>
                 <div>
                   <label className={labelClass} htmlFor="master-wali">
-                    Wali kelas
+                    Pembina kelompok
                   </label>
                   <input
                     id="master-wali"
                     className={inputClass}
                     value={waliKelas}
                     onChange={(event) => setWaliKelas(event.target.value)}
-                    placeholder="Nama wali kelas/kelompok"
+                    placeholder="Nama pembina kelompok"
                   />
                 </div>
               </>
@@ -438,7 +438,7 @@ function ModalAnggotaKelas({
       <div className="mb-3 flex rounded-xl bg-gray-100 p-1">
         {(
           [
-            ["utama", "Kelas utama"],
+            ["utama", "Kelompok utama"],
             ["hari", "Hari tertentu"],
           ] as Array<["utama" | "hari", string]>
         ).map(([kunci, teks]) => (
@@ -569,10 +569,10 @@ function IsiAnggotaUtama({
     if (perubahan.keluar + perubahan.pindah > 0) {
       const rincian = [
         perubahan.pindah > 0
-          ? `${perubahan.pindah} siswa pindah dari kelas lain`
+          ? `${perubahan.pindah} siswa pindah dari kelompok lain`
           : "",
         perubahan.keluar > 0
-          ? `${perubahan.keluar} siswa keluar dari kelas ini`
+          ? `${perubahan.keluar} siswa keluar dari kelompok ini`
           : "",
       ]
         .filter(Boolean)
@@ -593,7 +593,7 @@ function IsiAnggotaUtama({
       );
       await onSelesai(data.message);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Anggota kelas gagal disimpan.");
+      setError(err instanceof Error ? err.message : "Anggota kelompok gagal disimpan.");
     } finally {
       setMenyimpan(false);
     }
@@ -617,10 +617,10 @@ function IsiAnggotaUtama({
   return (
       <div className="space-y-3">
         <p className="text-sm leading-6 text-gray-600">
-          Centang siswa untuk masuk ke kelas ini sebagai{" "}
-          <strong>kelas utama</strong>, lepas centang untuk keluar. Siswa
-          berlabel kelas lain akan <strong>pindah</strong> ke kelas ini setelah
-          disimpan. Untuk ikut kelas ini pada hari tertentu saja, pakai tab{" "}
+          Centang siswa untuk masuk ke kelompok ini sebagai{" "}
+          <strong>kelompok utama</strong>, lepas centang untuk keluar. Siswa
+          berlabel kelompok lain akan <strong>pindah</strong> ke kelompok ini setelah
+          disimpan. Untuk ikut kelompok ini pada hari tertentu saja, pakai tab{" "}
           <strong>Hari tertentu</strong>.
         </p>
         <PesanError pesan={error} />
@@ -633,8 +633,8 @@ function IsiAnggotaUtama({
         <div className="flex gap-1.5 overflow-x-auto pb-0.5">
           {chip("semua", "Semua siswa")}
           {chip("anggota", "Anggota saat ini")}
-          {chip("belum", "Belum berkelas")}
-          {chip("lain", "Dari kelas lain")}
+          {chip("belum", "Belum berkelompok")}
+          {chip("lain", "Dari kelompok lain")}
         </div>
         <div className="flex flex-wrap items-center gap-2 text-sm text-gray-600">
           <button type="button" className={tombolKecil} onClick={pilihSemuaTampil}>
@@ -690,6 +690,9 @@ function IsiAnggotaUtama({
                         {[
                           siswa.nis ? `NIS ${siswa.nis}` : "",
                           siswa.nisn ? `NISN ${siswa.nisn}` : "",
+                          siswa.kelas_umum_nama
+                            ? `Kelas ${siswa.kelas_umum_nama}`
+                            : "",
                           siswa.jenis_kelamin === "L"
                             ? "Laki-laki"
                             : siswa.jenis_kelamin === "P"
@@ -711,7 +714,7 @@ function IsiAnggotaUtama({
                         </span>
                       ) : (
                         <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-600">
-                          Belum berkelas
+                          Belum berkelompok
                         </span>
                       )}
                       {!siswa.aktif ? (
@@ -732,7 +735,7 @@ function IsiAnggotaUtama({
                           >
                             {anggotaAwal
                               ? `${c.nama_hari} ikut ${c.kelas_nama}`
-                              : `${c.nama_hari} saja · utama: ${siswa.kelas_nama ?? "belum berkelas"}`}
+                              : `${c.nama_hari} saja · utama: ${siswa.kelas_nama ?? "belum berkelompok"}`}
                           </span>
                         ))}
                     </span>
@@ -747,7 +750,7 @@ function IsiAnggotaUtama({
           <p className="mb-2 text-xs leading-5 text-gray-500">
             {perubahan.total === 0
               ? "Belum ada perubahan dari anggota saat ini."
-              : `Perubahan: ${perubahan.masuk} masuk, ${perubahan.pindah} pindah dari kelas lain, ${perubahan.keluar} keluar.`}
+              : `Perubahan: ${perubahan.masuk} masuk, ${perubahan.pindah} pindah dari kelompok lain, ${perubahan.keluar} keluar.`}
           </p>
           <div className="flex gap-2">
             <button
@@ -889,7 +892,7 @@ function IsiAnggotaHariTertentu({
           ? `${perubahan.pindahCabang} siswa pindah cabang dari kelas lain`
           : "",
         perubahan.keluar > 0
-          ? `${perubahan.keluar} siswa kembali ke kelas utamanya`
+          ? `${perubahan.keluar} siswa kembali ke kelompok utamanya`
           : "",
       ]
         .filter(Boolean)
@@ -943,9 +946,9 @@ function IsiAnggotaHariTertentu({
   return (
     <div className="space-y-3">
       <p className="text-sm leading-6 text-gray-600">
-        Pilih hari, lalu centang siswa dari kelas mana pun yang pada hari itu
-        ikut <strong>{kelas.nama}</strong>. Kelas utamanya tidak berubah; lepas
-        centang untuk mengembalikannya ke kelas utama pada hari itu.
+        Pilih hari, lalu centang siswa dari kelompok mana pun yang pada hari itu
+        ikut <strong>{kelas.nama}</strong>. Kelompok utamanya tidak berubah; lepas
+        centang untuk mengembalikannya ke kelompok utama pada hari itu.
       </p>
       <PesanError pesan={error} />
       <PesanSukses pesan={sukses} />
@@ -970,14 +973,14 @@ function IsiAnggotaHariTertentu({
       </div>
       <input
         className={inputClass}
-        placeholder="Cari nama, NIS, NISN, atau kelas utama..."
+        placeholder="Cari nama, NIS, NISN, kelas umum, atau kelompok utama..."
         value={cari}
         onChange={(event) => setCari(event.target.value)}
       />
       <div className="flex gap-1.5 overflow-x-auto pb-0.5">
         {chipSaring("semua", "Semua siswa")}
         {chipSaring("cabang", `Cabang ${NAMA_HARI[hari - 1]}`)}
-        {chipSaring("utama", "Kelas utama di sini")}
+        {chipSaring("utama", "Kelompok utama di sini")}
         {chipSaring("lain", "Lainnya")}
       </div>
       <div className="flex flex-wrap items-center gap-2 text-sm text-gray-600">
@@ -1045,7 +1048,7 @@ function IsiAnggotaHariTertentu({
                         siswa.nisn ? `NISN ${siswa.nisn}` : "",
                         siswa.kelas_nama
                           ? `utama: ${siswa.kelas_nama}`
-                          : "belum berkelas",
+                          : "belum berkelompok",
                       ]
                         .filter(Boolean)
                         .join(" · ")}
@@ -1054,7 +1057,7 @@ function IsiAnggotaHariTertentu({
                   <span className="flex shrink-0 flex-col items-end gap-1">
                     {siswa.utama_di_sini ? (
                       <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
-                        Kelas utama
+                        Kelompok utama
                       </span>
                     ) : cabangAwal ? (
                       <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
@@ -1087,7 +1090,7 @@ function IsiAnggotaHariTertentu({
         <p className="mb-2 text-xs leading-5 text-gray-500">
           {perubahan.total === 0
             ? `Belum ada perubahan cabang hari ${NAMA_HARI[hari - 1]}.`
-            : `Perubahan: ${perubahan.masuk} cabang masuk, ${perubahan.pindahCabang} pindah cabang, ${perubahan.keluar} kembali ke kelas utama.`}
+            : `Perubahan: ${perubahan.masuk} cabang masuk, ${perubahan.pindahCabang} pindah cabang, ${perubahan.keluar} kembali ke kelompok utama.`}
         </p>
         <div className="flex gap-2">
           <button

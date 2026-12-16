@@ -14,6 +14,8 @@ export type MenuKey =
   | "siswa"
   | "ustadz"
   | "master"
+  | "kelas"
+  | "kelompok"
   | "jadwal"
   | "absensi"
   | "non_muqim"
@@ -65,6 +67,28 @@ export type Kelas = {
   jumlah_efektif_hari_ini: number | null;
 };
 
+export type KelasUmum = {
+  id: number;
+  nama: string;
+  tingkat: string | null;
+  wali_kelas: string | null;
+  aktif: boolean;
+  jumlah_siswa: number;
+};
+
+export type SiswaAnggotaKelasUmum = {
+  id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_umum_id: number | null;
+  kelas_umum_nama: string | null;
+  kelompok_nama: string | null;
+  aktif: boolean;
+  anggota: boolean;
+};
+
 export type CabangSiswa = {
   hari: number;
   nama_hari: string;
@@ -98,6 +122,10 @@ export type Siswa = {
   jenis_kelamin: string | null;
   kelas_id: number | null;
   kelas_nama: string | null;
+  kelompok_id: number | null;
+  kelompok_nama: string | null;
+  kelas_umum_id: number | null;
+  kelas_umum_nama: string | null;
   tempat_lahir: string | null;
   tanggal_lahir: string | null;
   nama_orang_tua: string | null;
@@ -128,6 +156,8 @@ export type SiswaAnggotaKelas = {
   jenis_kelamin: string | null;
   kelas_id: number | null;
   kelas_nama: string | null;
+  kelompok_nama: string | null;
+  kelas_umum_nama: string | null;
   aktif: boolean;
   anggota: boolean;
   cabang: CabangSiswa[];
@@ -158,6 +188,8 @@ export type SiswaNonMuqim = {
   jenis_kelamin: string | null;
   kelas_id: number | null;
   kelas_nama: string | null;
+  kelompok_nama: string | null;
+  kelas_umum_nama: string | null;
   aktif: boolean;
   non_muqim: boolean;
 };
@@ -169,6 +201,8 @@ export type BarisAbsensiNonMuqim = {
   nama: string;
   jenis_kelamin: string | null;
   kelas_nama: string | null;
+  kelompok_nama: string | null;
+  kelas_umum_nama: string | null;
   status: StatusAbsensi | null;
   keterangan: string | null;
 };
@@ -181,6 +215,9 @@ export type BarisAbsensi = {
   jenis_kelamin: string | null;
   kelas_utama_id: number | null;
   kelas_utama_nama: string | null;
+  kelompok_utama_id: number | null;
+  kelompok_utama_nama: string | null;
+  kelas_umum_nama: string | null;
   sumber: "utama" | "cabang";
   status: StatusAbsensi | null;
   keterangan: string | null;
@@ -193,6 +230,8 @@ export type RekapAbsensi = {
   nama: string;
   jenis_kelamin: string | null;
   kelas_utama_nama: string | null;
+  kelompok_utama_nama: string | null;
+  kelas_umum_nama: string | null;
   hadir: number;
   sakit: number;
   izin: number;
@@ -222,6 +261,8 @@ export type RekapNonMuqim = {
   nama: string;
   jenis_kelamin: string | null;
   kelas_nama: string | null;
+  kelompok_nama: string | null;
+  kelas_umum_nama: string | null;
   hadir: number;
   sakit: number;
   izin: number;

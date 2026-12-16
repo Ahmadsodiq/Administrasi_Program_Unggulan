@@ -21,7 +21,9 @@ const MENU_LABEL: Record<MenuKey, string> = {
   dashboard: "Dashboard",
   siswa: "Data Siswa",
   ustadz: "Data Ustadz/Guru",
-  master: "Kelas/Kelompok & Mapel",
+  master: "Master (lama)",
+  kelas: "Kelas",
+  kelompok: "Kelompok & Mapel",
   jadwal: "Jadwal",
   absensi: "Absensi",
   non_muqim: "Siswa Non Muqim",
@@ -36,7 +38,10 @@ const FITUR_LABEL: Record<FiturKey, string> = {
   cetak: "Cetak laporan",
 };
 
-const MENU_KEYS = Object.keys(MENU_LABEL) as MenuKey[];
+// Kunci lama "master" tidak ditampilkan; saklarnya mengikuti Kelas/Kelompok.
+const MENU_KEYS = (Object.keys(MENU_LABEL) as MenuKey[]).filter(
+  (key) => key !== "master",
+);
 const FITUR_KEYS = Object.keys(FITUR_LABEL) as FiturKey[];
 
 function SaklarToggle({

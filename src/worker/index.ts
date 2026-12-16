@@ -39,6 +39,8 @@ const MENU_KEYS = [
   "siswa",
   "ustadz",
   "master",
+  "kelas",
+  "kelompok",
   "jadwal",
   "absensi",
   "non_muqim",
@@ -75,6 +77,8 @@ const DEFAULT_SAKLAR_MENU: SaklarMenu = {
   siswa: true,
   ustadz: true,
   master: true,
+  kelas: true,
+  kelompok: true,
   jadwal: true,
   absensi: true,
   non_muqim: true,
@@ -301,6 +305,13 @@ function parseSaklarMenu(raw: string | undefined): SaklarMenu {
     const parsed = JSON.parse(raw) as Partial<Record<MenuKey, unknown>>;
     for (const key of MENU_KEYS) {
       if (typeof parsed[key] === "boolean") saklar[key] = parsed[key];
+    }
+    // Kompatibilitas saklar lama: sebelum restruktur hanya ada kunci
+    // "master". Bila kelas/kelompok belum pernah disimpan, keduanya
+    // mengikuti nilai master lama.
+    if (typeof parsed.master === "boolean") {
+      if (typeof parsed.kelas !== "boolean") saklar.kelas = parsed.master;
+      if (typeof parsed.kelompok !== "boolean") saklar.kelompok = parsed.master;
     }
   } catch {
     return saklar;
@@ -571,6 +582,17 @@ app.get("/api/dashboard", requireAuth, async (c) => {
   }
   // Ringkasan absensi hari ini baru ada setelah SQL 0004; sebelum itu null
   // dan dashboard tetap jalan.
+  // Kelas umum baru ada setelah SQL 0005; sebelum itu null, dashboard jalan.
+  // Tabel "kelas" lama kini berarti KELOMPOK (lihat catatan migrasi 0005).
+  let kelasUmum: number | null = null;
+  try {
+    const row = await db
+      .prepare("SELECT COUNT(*) AS jumlah FROM kelas_umum WHERE aktif = 1")
+      .first<{ jumlah: number }>();
+    kelasUmum = row?.jumlah ?? 0;
+  } catch {
+    kelasUmum = null;
+  }
   let absensiHariIni: Awaited<ReturnType<typeof ringkasanAbsensiHariIni>> = null;
   try {
     absensiHariIni = await ringkasanAbsensiHariIni(db, kelas?.jumlah ?? 0);
@@ -583,6 +605,8 @@ app.get("/api/dashboard", requireAuth, async (c) => {
       siswa: siswa?.jumlah ?? 0,
       ustadz: ustadz?.jumlah ?? 0,
       kelas: kelas?.jumlah ?? 0,
+      kelompok: kelas?.jumlah ?? 0,
+      kelas_umum: kelasUmum,
       mapel: mapel?.jumlah ?? 0,
       pengguna: pengguna?.jumlah ?? 0,
       non_muqim: nonMuqim,
@@ -641,13 +665,17 @@ app.put("/api/saklar", requireAuth, requireRole("admin"), async (c) => {
   if (!menuInput || typeof menuInput !== "object" || !fiturInput || typeof fiturInput !== "object") {
     return c.json({ ok: false, message: "Data saklar tidak lengkap." }, 400);
   }
-  const menu = { ...DEFAULT_SAKLAR_MENU };
+  const pengaturanAwal = await readPengaturan(c.env.DB);
+  const menu = parseSaklarMenu(pengaturanAwal.saklar_menu);
   for (const key of MENU_KEYS) {
+    if (menuInput[key] === undefined) continue;
     if (typeof menuInput[key] !== "boolean") {
       return c.json({ ok: false, message: `Saklar menu ${key} tidak valid.` }, 400);
     }
     menu[key] = menuInput[key];
   }
+  // Kunci lama "master" diselaraskan: mati hanya bila kelas & kelompok mati.
+  menu.master = menu.kelas || menu.kelompok;
   const fitur = { ...DEFAULT_SAKLAR_FITUR };
   for (const key of FITUR_KEYS) {
     if (typeof fiturInput[key] !== "boolean") {
@@ -659,7 +687,7 @@ app.put("/api/saklar", requireAuth, requireRole("admin"), async (c) => {
   menu.pengaturan = true;
   // Saklar sesi absensi: klien lama yang belum mengirimnya tidak mengubah
   // nilai tersimpan; data lama tanpa kunci sesi dianggap semua aktif.
-  const pengaturanLama = await readPengaturan(c.env.DB);
+  const pengaturanLama = pengaturanAwal;
   const sesi = parseSaklarSesi(pengaturanLama.saklar_sesi_absensi);
   const sesiInput = body?.sesi_absensi;
   if (sesiInput !== undefined) {
@@ -852,9 +880,47 @@ function requireMenu(menu: MenuKey, label: string) {
   };
 }
 
-// ===== Kelas cabang per hari (migrasi 0003) =====
-// Kelas utama siswa tetap siswa.kelas_id. Baris siswa_kelas_hari berarti
-// pada hari itu siswa ikut kelas cabang, menimpa kelas utamanya.
+const requireMenuKelas = requireMenu("kelas", "Kelas");
+const requireMenuKelompok = requireMenu("kelompok", "Kelompok");
+
+// ===== Kelas umum + Kelompok (migrasi 0005) =====
+// Desain migrasi paling aman untuk data live: tabel lama "kelas" TIDAK
+// di-rename dan tetap menjadi KELOMPOK pembelajaran unggulan secara
+// internal (siswa.kelas_id = kelompok utama, siswa_kelas_hari.kelas_id =
+// kelompok cabang, absensi.kelas_id = kelompok efektif). Dengan begitu
+// data kelompok/cabang/absensi yang sudah ada tidak disentuh sama sekali.
+// Kelas umum (7A..9F pagi dan kelas Aliyah) adalah tabel BARU kelas_umum
+// dan kolom baru siswa.kelas_umum_id. Label UI memakai Kelas/Kelompok.
+
+const PESAN_SQL_0005 =
+  "Menu Kelas (kelas umum) belum siap. Jalankan dulu isi file migrations/0005_kelas_umum_kelompok.sql sekali di D1 Console, lalu muat ulang halaman ini.";
+
+async function kelasUmumSiap(db: D1Database): Promise<boolean> {
+  const [tabel, kolom] = await Promise.all([
+    db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kelas_umum'",
+      )
+      .first<{ name: string }>(),
+    db
+      .prepare("SELECT name FROM pragma_table_info('siswa') WHERE name = 'kelas_umum_id'")
+      .first<{ name: string }>(),
+  ]);
+  return Boolean(tabel && kolom);
+}
+
+function requireKelasUmumSiap() {
+  return async (c: Context<{ Bindings: Env; Variables: Variables }>, next: Next) => {
+    if (!(await kelasUmumSiap(c.env.DB))) {
+      return c.json({ ok: false, kode: "sql_0005_belum", message: PESAN_SQL_0005 }, 503);
+    }
+    await next();
+  };
+}
+
+// ===== Cabang kelompok per hari (migrasi 0003) =====
+// Kelompok utama siswa tetap siswa.kelas_id. Baris siswa_kelas_hari berarti
+// pada hari itu siswa ikut kelompok cabang, menimpa kelompok utamanya.
 
 const NAMA_HARI = [
   "Senin",
@@ -867,7 +933,7 @@ const NAMA_HARI = [
 ] as const;
 
 const PESAN_SQL_0003 =
-  "Fitur kelas cabang per hari belum siap. Jalankan dulu isi file migrations/0003_kelas_cabang.sql sekali di D1 Console, lalu muat ulang halaman ini.";
+  "Fitur cabang kelompok per hari belum siap. Jalankan dulu isi file migrations/0003_kelas_cabang.sql sekali di D1 Console, lalu muat ulang halaman ini.";
 
 async function cabangSiap(db: D1Database): Promise<boolean> {
   const tabel = await db
@@ -1168,7 +1234,8 @@ app.get("/api/kelas", requireAuth, async (c) => {
       row.cabang_keluar_hari_ini = petaKeluar.get(row.id) ?? 0;
     }
   }
-  return c.json({ ok: true, kelas: daftarKelas.map(kelasPublik) });
+  const publik = daftarKelas.map(kelasPublik);
+  return c.json({ ok: true, kelas: publik, kelompok: publik });
 });
 
 async function simpanKelas(
@@ -1178,7 +1245,7 @@ async function simpanKelas(
   const body = await readJson(c);
   const nama = teksWajib(body?.nama, 80);
   if (nama.length < 2) {
-    return c.json({ ok: false, message: "Nama kelas/kelompok minimal 2 karakter." }, 400);
+    return c.json({ ok: false, message: "Nama kelompok minimal 2 karakter." }, 400);
   }
   const duplikat = await c.env.DB.prepare(
     "SELECT id FROM kelas WHERE nama = ? COLLATE NOCASE AND (? IS NULL OR id <> ?)",
@@ -1187,7 +1254,7 @@ async function simpanKelas(
     .first<{ id: number }>();
   if (duplikat) {
     return c.json(
-      { ok: false, message: `Kelas/kelompok "${nama}" sudah ada.` },
+      { ok: false, message: `Kelompok "${nama}" sudah ada.` },
       409,
     );
   }
@@ -1206,7 +1273,7 @@ async function simpanKelas(
     const ada = await c.env.DB.prepare("SELECT id FROM kelas WHERE id = ?")
       .bind(id)
       .first<{ id: number }>();
-    if (!ada) return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+    if (!ada) return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
     await c.env.DB.prepare(
       "UPDATE kelas SET nama = ?, tingkat = ?, wali_kelas = ?, aktif = ?, updated_at = datetime('now') WHERE id = ?",
     )
@@ -1229,9 +1296,9 @@ async function simpanKelas(
   );
 }
 
-app.post("/api/kelas", requireAuth, requireRole(...PERAN_TULIS), (c) => simpanKelas(c, null));
+app.post("/api/kelas", requireAuth, requireRole(...PERAN_TULIS), requireMenuKelompok, (c) => simpanKelas(c, null));
 
-app.put("/api/kelas/:id", requireAuth, requireRole(...PERAN_TULIS), (c) => {
+app.put("/api/kelas/:id", requireAuth, requireRole(...PERAN_TULIS), requireMenuKelompok, (c) => {
   const id = Number(c.req.param("id"));
   if (!Number.isInteger(id) || id < 1) {
     return c.json({ ok: false, message: "ID kelas tidak valid." }, 400);
@@ -1239,12 +1306,12 @@ app.put("/api/kelas/:id", requireAuth, requireRole(...PERAN_TULIS), (c) => {
   return simpanKelas(c, id);
 });
 
-app.delete("/api/kelas/:id", requireAuth, requireRole(...PERAN_TULIS), async (c) => {
+app.delete("/api/kelas/:id", requireAuth, requireRole(...PERAN_TULIS), requireMenuKelompok, async (c) => {
   const id = Number(c.req.param("id"));
   const ada = await c.env.DB.prepare("SELECT id, nama FROM kelas WHERE id = ?")
     .bind(id)
     .first<{ id: number; nama: string }>();
-  if (!ada) return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+  if (!ada) return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
   const pernyataan = [
     c.env.DB.prepare("UPDATE siswa SET kelas_id = NULL WHERE kelas_id = ?").bind(id),
   ];
@@ -1262,11 +1329,317 @@ app.delete("/api/kelas/:id", requireAuth, requireRole(...PERAN_TULIS), async (c)
   await c.env.DB.batch(pernyataan);
   return c.json({
     ok: true,
-    message: `Kelas/kelompok "${ada.nama}" dihapus. Siswa di dalamnya kini belum berkelas, dan cabang hari tertentu ke kelas ini ikut dibersihkan.`,
+    message: `Kelompok "${ada.nama}" dihapus. Siswa di dalamnya kini belum berkelompok, dan cabang hari tertentu ke kelompok ini ikut dibersihkan.`,
   });
 });
 
-// ===== Anggota kelas: centang masuk-keluar =====
+
+// ===== Kelas umum (migrasi 0005): 7A..9F pagi + kelas Aliyah =====
+
+type KelasUmumRow = {
+  id: number;
+  nama: string;
+  tingkat: string | null;
+  wali_kelas: string | null;
+  aktif: number;
+  jumlah_siswa?: number;
+};
+
+function kelasUmumPublik(row: KelasUmumRow) {
+  return {
+    id: row.id,
+    nama: row.nama,
+    tingkat: row.tingkat,
+    wali_kelas: row.wali_kelas,
+    aktif: row.aktif === 1,
+    jumlah_siswa: row.jumlah_siswa ?? 0,
+  };
+}
+
+app.get("/api/kelas-umum", requireAuth, requireKelasUmumSiap(), async (c) => {
+  const cari = (c.req.query("cari") ?? "").trim();
+  const where = [saringAktif(c, "ku")];
+  const bind: unknown[] = [];
+  if (cari) {
+    where.push("(ku.nama LIKE ? OR ku.tingkat LIKE ? OR ku.wali_kelas LIKE ?)");
+    const pola = `%${cari}%`;
+    bind.push(pola, pola, pola);
+  }
+  const result = await c.env.DB.prepare(
+    `SELECT ku.*, (SELECT COUNT(*) FROM siswa s WHERE s.kelas_umum_id = ku.id AND s.aktif = 1) AS jumlah_siswa
+     FROM kelas_umum ku WHERE ${where.join(" AND ")}
+     ORDER BY ku.aktif DESC, ku.nama COLLATE NOCASE`,
+  )
+    .bind(...bind)
+    .all<KelasUmumRow>();
+  return c.json({
+    ok: true,
+    kelas_umum: (result.results ?? []).map(kelasUmumPublik),
+  });
+});
+
+async function simpanKelasUmum(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+  id: number | null,
+) {
+  const body = await readJson(c);
+  const nama = teksWajib(body?.nama, 80);
+  if (nama.length < 2) {
+    return c.json({ ok: false, message: "Nama kelas umum minimal 2 karakter." }, 400);
+  }
+  const duplikat = await c.env.DB.prepare(
+    "SELECT id FROM kelas_umum WHERE nama = ? COLLATE NOCASE AND (? IS NULL OR id <> ?)",
+  )
+    .bind(nama, id, id)
+    .first<{ id: number }>();
+  if (duplikat) {
+    return c.json({ ok: false, message: `Kelas umum "${nama}" sudah ada.` }, 409);
+  }
+  const tingkat = teksOpsional(body?.tingkat, 40);
+  const waliKelas = teksOpsional(body?.wali_kelas, 120);
+  const aktif = aktifDari(body?.aktif) ? 1 : 0;
+  let kelasUmumId = id;
+  if (id === null) {
+    const result = await c.env.DB.prepare(
+      "INSERT INTO kelas_umum (nama, tingkat, wali_kelas, aktif) VALUES (?, ?, ?, ?)",
+    )
+      .bind(nama, tingkat, waliKelas, aktif)
+      .run();
+    kelasUmumId = Number(result.meta.last_row_id);
+  } else {
+    const ada = await c.env.DB.prepare("SELECT id FROM kelas_umum WHERE id = ?")
+      .bind(id)
+      .first<{ id: number }>();
+    if (!ada) return c.json({ ok: false, message: "Kelas umum tidak ditemukan." }, 404);
+    await c.env.DB.prepare(
+      "UPDATE kelas_umum SET nama = ?, tingkat = ?, wali_kelas = ?, aktif = ?, updated_at = datetime('now') WHERE id = ?",
+    )
+      .bind(nama, tingkat, waliKelas, aktif, id)
+      .run();
+  }
+  const row = await c.env.DB.prepare(
+    `SELECT ku.*, (SELECT COUNT(*) FROM siswa s WHERE s.kelas_umum_id = ku.id AND s.aktif = 1) AS jumlah_siswa
+     FROM kelas_umum ku WHERE ku.id = ?`,
+  )
+    .bind(kelasUmumId)
+    .first<KelasUmumRow>();
+  return c.json(
+    {
+      ok: true,
+      kelas_umum: row ? kelasUmumPublik(row) : null,
+      message: id === null ? "Kelas umum ditambahkan." : "Kelas umum diperbarui.",
+    },
+    id === null ? 201 : 200,
+  );
+}
+
+app.post(
+  "/api/kelas-umum",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireMenuKelas,
+  requireKelasUmumSiap(),
+  (c) => simpanKelasUmum(c, null),
+);
+
+app.put(
+  "/api/kelas-umum/:id",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireMenuKelas,
+  requireKelasUmumSiap(),
+  (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id) || id < 1) {
+      return c.json({ ok: false, message: "ID kelas umum tidak valid." }, 400);
+    }
+    return simpanKelasUmum(c, id);
+  },
+);
+
+app.delete(
+  "/api/kelas-umum/:id",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireMenuKelas,
+  requireKelasUmumSiap(),
+  async (c) => {
+    const id = Number(c.req.param("id"));
+    const ada = await c.env.DB.prepare("SELECT id, nama FROM kelas_umum WHERE id = ?")
+      .bind(id)
+      .first<{ id: number; nama: string }>();
+    if (!ada) return c.json({ ok: false, message: "Kelas umum tidak ditemukan." }, 404);
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE siswa SET kelas_umum_id = NULL WHERE kelas_umum_id = ?").bind(id),
+      c.env.DB.prepare("DELETE FROM kelas_umum WHERE id = ?").bind(id),
+    ]);
+    return c.json({
+      ok: true,
+      message: `Kelas umum "${ada.nama}" dihapus. Siswa di dalamnya kini belum berkelas umum; kelompoknya tidak berubah.`,
+    });
+  },
+);
+
+// Anggota kelas umum: centang masuk-keluar untuk koreksi.
+app.get(
+  "/api/kelas-umum/:id/anggota",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireKelasUmumSiap(),
+  async (c) => {
+    const kelasUmumId = Number(c.req.param("id"));
+    const kelasUmum = await c.env.DB.prepare(
+      "SELECT id, nama, aktif FROM kelas_umum WHERE id = ?",
+    )
+      .bind(kelasUmumId)
+      .first<{ id: number; nama: string; aktif: number }>();
+    if (!kelasUmum) {
+      return c.json({ ok: false, message: "Kelas umum tidak ditemukan." }, 404);
+    }
+    const [daftar, anggota] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_umum_id,
+                ku.nama AS kelas_umum_nama, k.nama AS kelompok_nama, s.aktif
+         FROM siswa s
+         LEFT JOIN kelas_umum ku ON ku.id = s.kelas_umum_id
+         LEFT JOIN kelas k ON k.id = s.kelas_id
+         ORDER BY (s.kelas_umum_id = ?) DESC, s.aktif DESC, s.nama COLLATE NOCASE
+         LIMIT ?`,
+      )
+        .bind(kelasUmumId, MAKS_ANGGOTA_KELAS)
+        .all<{
+          id: number;
+          nis: string | null;
+          nisn: string | null;
+          nama: string;
+          jenis_kelamin: string | null;
+          kelas_umum_id: number | null;
+          kelas_umum_nama: string | null;
+          kelompok_nama: string | null;
+          aktif: number;
+        }>(),
+      c.env.DB.prepare("SELECT id FROM siswa WHERE kelas_umum_id = ? ORDER BY nama COLLATE NOCASE")
+        .bind(kelasUmumId)
+        .all<{ id: number }>(),
+    ]);
+    const siswa = (daftar.results ?? []).map((row) => ({
+      id: row.id,
+      nis: row.nis,
+      nisn: row.nisn,
+      nama: row.nama,
+      jenis_kelamin: row.jenis_kelamin,
+      kelas_umum_id: row.kelas_umum_id,
+      kelas_umum_nama: row.kelas_umum_nama,
+      kelompok_nama: row.kelompok_nama,
+      aktif: row.aktif === 1,
+      anggota: row.kelas_umum_id === kelasUmumId,
+    }));
+    return c.json({
+      ok: true,
+      kelas_umum: { id: kelasUmum.id, nama: kelasUmum.nama, aktif: kelasUmum.aktif === 1 },
+      siswa,
+      anggota_ids: (anggota.results ?? []).map((row) => row.id),
+      total: siswa.length,
+    });
+  },
+);
+
+app.put(
+  "/api/kelas-umum/:id/anggota",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireMenuKelas,
+  requireKelasUmumSiap(),
+  async (c) => {
+    const kelasUmumId = Number(c.req.param("id"));
+    const kelasUmum = await c.env.DB.prepare("SELECT id, nama FROM kelas_umum WHERE id = ?")
+      .bind(kelasUmumId)
+      .first<{ id: number; nama: string }>();
+    if (!kelasUmum) {
+      return c.json({ ok: false, message: "Kelas umum tidak ditemukan." }, 404);
+    }
+    const body = await readJson(c);
+    const mentah = body?.siswa_ids;
+    if (!Array.isArray(mentah) || mentah.length > MAKS_ANGGOTA_KELAS) {
+      return c.json({ ok: false, message: "Daftar siswa terpilih tidak valid." }, 400);
+    }
+    const terpilih: number[] = [];
+    const terlihat = new Set<number>();
+    for (const nilai of mentah) {
+      const id = Number(nilai);
+      if (!Number.isInteger(id) || id < 1) {
+        return c.json({ ok: false, message: "Ada ID siswa yang tidak valid dalam pilihan." }, 400);
+      }
+      if (!terlihat.has(id)) {
+        terlihat.add(id);
+        terpilih.push(id);
+      }
+    }
+    const asal = new Map<number, number | null>();
+    for (let i = 0; i < terpilih.length; i += 50) {
+      const potongan = terpilih.slice(i, i + 50);
+      const tanda = potongan.map(() => "?").join(", ");
+      const rows = await c.env.DB.prepare(
+        `SELECT id, kelas_umum_id FROM siswa WHERE id IN (${tanda})`,
+      )
+        .bind(...potongan)
+        .all<{ id: number; kelas_umum_id: number | null }>();
+      for (const row of rows.results ?? []) asal.set(row.id, row.kelas_umum_id);
+    }
+    if (asal.size !== terpilih.length) {
+      return c.json(
+        { ok: false, message: "Ada siswa yang tidak ditemukan. Muat ulang daftar lalu coba lagi." },
+        400,
+      );
+    }
+    const lamaRows = await c.env.DB.prepare("SELECT id FROM siswa WHERE kelas_umum_id = ?")
+      .bind(kelasUmumId)
+      .all<{ id: number }>();
+    const lamaIds = new Set((lamaRows.results ?? []).map((row) => row.id));
+    let masuk = 0;
+    let pindah = 0;
+    for (const id of terpilih) {
+      if (lamaIds.has(id)) continue;
+      if (asal.get(id) === null) masuk += 1;
+      else pindah += 1;
+    }
+    const keluar = [...lamaIds].filter((id) => !terlihat.has(id)).length;
+    const pernyataan = [
+      c.env.DB.prepare(
+        "UPDATE siswa SET kelas_umum_id = NULL, updated_at = datetime('now') WHERE kelas_umum_id = ?",
+      ).bind(kelasUmumId),
+    ];
+    for (let i = 0; i < terpilih.length; i += 50) {
+      const potongan = terpilih.slice(i, i + 50);
+      const tanda = potongan.map(() => "?").join(", ");
+      pernyataan.push(
+        c.env.DB.prepare(
+          `UPDATE siswa SET kelas_umum_id = ?, updated_at = datetime('now') WHERE id IN (${tanda})`,
+        ).bind(kelasUmumId, ...potongan),
+      );
+    }
+    await c.env.DB.batch(pernyataan);
+    const ringkas: string[] = [];
+    if (masuk > 0) ringkas.push(`${masuk} siswa masuk`);
+    if (pindah > 0) ringkas.push(`${pindah} siswa pindah dari kelas umum lain`);
+    if (keluar > 0) ringkas.push(`${keluar} siswa keluar dari kelas umum ini`);
+    return c.json({
+      ok: true,
+      kelas_umum: { id: kelasUmum.id, nama: kelasUmum.nama },
+      anggota_ids: terpilih,
+      total_anggota: terpilih.length,
+      masuk,
+      pindah,
+      keluar,
+      message:
+        ringkas.length > 0
+          ? `Anggota kelas umum "${kelasUmum.nama}" disimpan: ${ringkas.join(", ")}. Sekarang ${terpilih.length} siswa.`
+          : `Anggota kelas umum "${kelasUmum.nama}" tidak berubah (${terpilih.length} siswa).`,
+    });
+  },
+);
+
+// ===== Anggota kelompok: centang masuk-keluar =====
 
 const MAKS_ANGGOTA_KELAS = 1000;
 
@@ -1278,6 +1651,7 @@ type SiswaAnggotaRow = {
   jenis_kelamin: string | null;
   kelas_id: number | null;
   kelas_nama: string | null;
+  kelas_umum_nama: string | null;
   aktif: number;
 };
 
@@ -1299,11 +1673,12 @@ app.get(
   "/api/kelas/:id/anggota",
   requireAuth,
   requireRole(...PERAN_TULIS),
+  requireMenuKelompok,
   async (c) => {
     const kelasId = Number(c.req.param("id"));
     const kelas = await ambilKelasAtau404(c, kelasId);
     if (!kelas) {
-      return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+      return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
     }
     const saring = (c.req.query("saring") ?? "semua").trim().toLowerCase();
     if (!["semua", "anggota", "belum", "lain"].includes(saring)) {
@@ -1335,11 +1710,14 @@ app.get(
       bind.push(pola, pola, pola);
     }
     const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const kelasUmumAda = await kelasUmumSiap(c.env.DB);
     const [daftar, anggota] = await Promise.all([
       c.env.DB.prepare(
         `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
-                k.nama AS kelas_nama, s.aktif
+                k.nama AS kelas_nama,
+                ${kelasUmumAda ? "kum.nama" : "NULL"} AS kelas_umum_nama, s.aktif
          FROM siswa s LEFT JOIN kelas k ON k.id = s.kelas_id
+         ${kelasUmumAda ? "LEFT JOIN kelas_umum kum ON kum.id = s.kelas_umum_id" : ""}
          ${whereSql}
          ORDER BY (s.kelas_id = ?) DESC, s.aktif DESC, s.nama COLLATE NOCASE
          LIMIT ?`,
@@ -1362,6 +1740,8 @@ app.get(
       jenis_kelamin: row.jenis_kelamin,
       kelas_id: row.kelas_id,
       kelas_nama: row.kelas_nama,
+      kelompok_nama: row.kelas_nama,
+      kelas_umum_nama: row.kelas_umum_nama,
       aktif: row.aktif === 1,
       anggota: row.kelas_id === kelasId,
       cabang: cabangPublik(petaCabang.get(row.id)),
@@ -1381,11 +1761,12 @@ app.put(
   "/api/kelas/:id/anggota",
   requireAuth,
   requireRole(...PERAN_TULIS),
+  requireMenuKelompok,
   async (c) => {
     const kelasId = Number(c.req.param("id"));
     const kelas = await ambilKelasAtau404(c, kelasId);
     if (!kelas) {
-      return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+      return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
     }
     const body = await readJson(c);
     const mentah = body?.siswa_ids;
@@ -1491,7 +1872,7 @@ app.put(
 
     const ringkas: string[] = [];
     if (masuk > 0) ringkas.push(`${masuk} siswa masuk`);
-    if (pindah > 0) ringkas.push(`${pindah} siswa pindah dari kelas lain`);
+    if (pindah > 0) ringkas.push(`${pindah} siswa pindah dari kelompok lain`);
     if (keluar > 0) ringkas.push(`${keluar} siswa keluar`);
     return c.json({
       ok: true,
@@ -1503,8 +1884,8 @@ app.put(
       keluar,
       message:
         ringkas.length > 0
-          ? `Anggota "${kelas.nama}" disimpan: ${ringkas.join(", ")}. Sekarang ${terpilih.length} siswa.`
-          : `Anggota "${kelas.nama}" tidak berubah (${terpilih.length} siswa).`,
+          ? `Anggota kelompok "${kelas.nama}" disimpan: ${ringkas.join(", ")}. Sekarang ${terpilih.length} siswa.`
+          : `Anggota kelompok "${kelas.nama}" tidak berubah (${terpilih.length} siswa).`,
     });
   },
 );
@@ -1519,7 +1900,7 @@ app.get(
     const kelasId = Number(c.req.param("id"));
     const kelas = await ambilKelasAtau404(c, kelasId);
     if (!kelas) {
-      return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+      return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
     }
     const hari = hariDariNilai(c.req.query("hari") ?? hariIniJakarta());
     if (hari === null) {
@@ -1623,12 +2004,13 @@ app.put(
   "/api/kelas/:id/cabang",
   requireAuth,
   requireRole(...PERAN_TULIS),
+  requireMenuKelompok,
   requireCabangSiap(),
   async (c) => {
     const kelasId = Number(c.req.param("id"));
     const kelas = await ambilKelasAtau404(c, kelasId);
     if (!kelas) {
-      return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+      return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
     }
     const body = await readJson(c);
     const hari = hariDariNilai(body?.hari);
@@ -1747,9 +2129,9 @@ app.put(
     const ringkas: string[] = [];
     if (masuk > 0) ringkas.push(`${masuk} siswa cabang masuk`);
     if (pindahCabang > 0) ringkas.push(`${pindahCabang} siswa pindah cabang`);
-    if (keluar > 0) ringkas.push(`${keluar} siswa kembali ke kelas utama`);
+    if (keluar > 0) ringkas.push(`${keluar} siswa kembali ke kelompok utama`);
     if (kembaliUtama > 0) {
-      ringkas.push(`${kembaliUtama} anggota utama kembali ikut kelas ini`);
+      ringkas.push(`${kembaliUtama} anggota utama kembali ikut kelompok ini`);
     }
     return c.json({
       ok: true,
@@ -1781,7 +2163,7 @@ app.get(
     const kelasId = Number(c.req.param("id"));
     const kelas = await ambilKelasAtau404(c, kelasId);
     if (!kelas) {
-      return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+      return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
     }
     const tanggal = (c.req.query("tanggal") ?? "").trim();
     let hari: number | null;
@@ -1915,9 +2297,9 @@ async function simpanMapel(
   );
 }
 
-app.post("/api/mapel", requireAuth, requireRole(...PERAN_TULIS), (c) => simpanMapel(c, null));
+app.post("/api/mapel", requireAuth, requireRole(...PERAN_TULIS), requireMenuKelompok, (c) => simpanMapel(c, null));
 
-app.put("/api/mapel/:id", requireAuth, requireRole(...PERAN_TULIS), (c) => {
+app.put("/api/mapel/:id", requireAuth, requireRole(...PERAN_TULIS), requireMenuKelompok, (c) => {
   const id = Number(c.req.param("id"));
   if (!Number.isInteger(id) || id < 1) {
     return c.json({ ok: false, message: "ID mapel tidak valid." }, 400);
@@ -1925,7 +2307,7 @@ app.put("/api/mapel/:id", requireAuth, requireRole(...PERAN_TULIS), (c) => {
   return simpanMapel(c, id);
 });
 
-app.delete("/api/mapel/:id", requireAuth, requireRole(...PERAN_TULIS), async (c) => {
+app.delete("/api/mapel/:id", requireAuth, requireRole(...PERAN_TULIS), requireMenuKelompok, async (c) => {
   const id = Number(c.req.param("id"));
   const ada = await c.env.DB.prepare("SELECT id, nama FROM mapel WHERE id = ?")
     .bind(id)
@@ -1949,6 +2331,8 @@ type SiswaRow = {
   jenis_kelamin: string | null;
   kelas_id: number | null;
   kelas_nama: string | null;
+  kelas_umum_id: number | null;
+  kelas_umum_nama: string | null;
   tempat_lahir: string | null;
   tanggal_lahir: string | null;
   nama_orang_tua: string | null;
@@ -1972,7 +2356,13 @@ type UstadzRow = {
 
 function siswaPublik(row: SiswaRow & { cabang?: ReturnType<typeof cabangPublik> }) {
   const { cabang, ...sisa } = row;
-  return { ...sisa, aktif: row.aktif === 1, cabang: cabang ?? [] };
+  return {
+    ...sisa,
+    kelompok_id: row.kelas_id,
+    kelompok_nama: row.kelas_nama,
+    aktif: row.aktif === 1,
+    cabang: cabang ?? [],
+  };
 }
 
 async function lampirkanCabangSiswa(
@@ -1990,32 +2380,62 @@ function ustadzPublik(row: UstadzRow) {
   return { ...row, aktif: row.aktif === 1 };
 }
 
-const PILIH_SISWA = `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
-  k.nama AS kelas_nama, s.tempat_lahir, s.tanggal_lahir, s.nama_orang_tua,
+// Sebelum SQL 0005 kolom kelas_umum_id belum ada; pilihan dinamis membuat
+// Data Siswa lama tetap jalan dengan kelas umum null.
+function pilihSiswa(kelasUmumAda: boolean): string {
+  const kolomUmum = kelasUmumAda
+    ? "s.kelas_umum_id, ku.nama AS kelas_umum_nama,"
+    : "NULL AS kelas_umum_id, NULL AS kelas_umum_nama,";
+  const joinUmum = kelasUmumAda
+    ? "LEFT JOIN kelas_umum ku ON ku.id = s.kelas_umum_id"
+    : "";
+  return `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
+  k.nama AS kelas_nama, ${kolomUmum} s.tempat_lahir, s.tanggal_lahir, s.nama_orang_tua,
   s.no_hp_orang_tua, s.alamat, s.tahun_ajaran, s.aktif
-  FROM siswa s LEFT JOIN kelas k ON k.id = s.kelas_id`;
+  FROM siswa s LEFT JOIN kelas k ON k.id = s.kelas_id ${joinUmum}`;
+}
 
 const PILIH_USTADZ = `SELECT u.id, u.nama, u.nip_nuptk, u.jenis_kelamin, u.no_hp,
   u.email, u.mapel_id, m.nama AS mapel_nama, u.aktif
   FROM ustadz u LEFT JOIN mapel m ON m.id = u.mapel_id`;
 
-function saringSiswa(c: Context) {
+function saringSiswa(c: Context, kelasUmumAda: boolean) {
   const cari = (c.req.query("cari") ?? "").trim();
-  const kelasId = c.req.query("kelas_id");
+  // kelas_id lama = kelompok; kelompok_id adalah nama barunya.
+  const kelompokId = c.req.query("kelompok_id") ?? c.req.query("kelas_id");
+  const kelasUmumId = c.req.query("kelas_umum_id");
   const where = [saringAktif(c, "s")];
   const bind: unknown[] = [];
   if (cari) {
-    where.push("(s.nama LIKE ? OR s.nis LIKE ? OR s.nisn LIKE ?)");
+    const kolomCari = kelasUmumAda
+      ? "(s.nama LIKE ? OR s.nis LIKE ? OR s.nisn LIKE ? OR k.nama LIKE ? OR ku.nama LIKE ?)"
+      : "(s.nama LIKE ? OR s.nis LIKE ? OR s.nisn LIKE ? OR k.nama LIKE ?)";
+    where.push(kolomCari);
     const pola = `%${cari}%`;
-    bind.push(pola, pola, pola);
+    bind.push(pola, pola, pola, pola);
+    if (kelasUmumAda) bind.push(pola);
   }
-  if (kelasId === "tanpa") {
+  if (kelompokId === "tanpa") {
     where.push("s.kelas_id IS NULL");
-  } else if (kelasId && Number.isInteger(Number(kelasId))) {
+  } else if (kelompokId && Number.isInteger(Number(kelompokId))) {
     where.push("s.kelas_id = ?");
-    bind.push(Number(kelasId));
+    bind.push(Number(kelompokId));
+  }
+  if (kelasUmumAda) {
+    if (kelasUmumId === "tanpa") {
+      where.push("s.kelas_umum_id IS NULL");
+    } else if (kelasUmumId && Number.isInteger(Number(kelasUmumId))) {
+      where.push("s.kelas_umum_id = ?");
+      bind.push(Number(kelasUmumId));
+    }
   }
   return { where: where.join(" AND "), bind };
+}
+
+function joinSiswa(kelasUmumAda: boolean): string {
+  return kelasUmumAda
+    ? "LEFT JOIN kelas k ON k.id = s.kelas_id LEFT JOIN kelas_umum ku ON ku.id = s.kelas_umum_id"
+    : "LEFT JOIN kelas k ON k.id = s.kelas_id";
 }
 
 function saringUstadz(c: Context) {
@@ -2038,16 +2458,17 @@ function saringUstadz(c: Context) {
 }
 
 app.get("/api/siswa", requireAuth, async (c) => {
-  const { where, bind } = saringSiswa(c);
+  const kelasUmumAda = await kelasUmumSiap(c.env.DB);
+  const { where, bind } = saringSiswa(c, kelasUmumAda);
   const { halaman, perHalaman, offset } = paginasi(c);
   const totalRow = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS jumlah FROM siswa s LEFT JOIN kelas k ON k.id = s.kelas_id WHERE ${where}`,
+    `SELECT COUNT(*) AS jumlah FROM siswa s ${joinSiswa(kelasUmumAda)} WHERE ${where}`,
   )
     .bind(...bind)
     .first<{ jumlah: number }>();
   const result = await c.env.DB.prepare(
-    `${PILIH_SISWA} WHERE ${where}
-     ORDER BY s.aktif DESC, k.nama COLLATE NOCASE, s.nama COLLATE NOCASE
+    `${pilihSiswa(kelasUmumAda)} WHERE ${where}
+     ORDER BY s.aktif DESC, ${kelasUmumAda ? "ku.nama COLLATE NOCASE," : ""} k.nama COLLATE NOCASE, s.nama COLLATE NOCASE
      LIMIT ? OFFSET ?`,
   )
     .bind(...bind, perHalaman, offset)
@@ -2061,10 +2482,11 @@ app.get("/api/siswa", requireAuth, async (c) => {
 });
 
 async function daftarSiswaSemua(c: Context<{ Bindings: Env; Variables: Variables }>) {
-  const { where, bind } = saringSiswa(c);
+  const kelasUmumAda = await kelasUmumSiap(c.env.DB);
+  const { where, bind } = saringSiswa(c, kelasUmumAda);
   const result = await c.env.DB.prepare(
-    `${PILIH_SISWA} WHERE ${where}
-     ORDER BY s.aktif DESC, k.nama COLLATE NOCASE, s.nama COLLATE NOCASE LIMIT 5000`,
+    `${pilihSiswa(kelasUmumAda)} WHERE ${where}
+     ORDER BY s.aktif DESC, ${kelasUmumAda ? "ku.nama COLLATE NOCASE," : ""} k.nama COLLATE NOCASE, s.nama COLLATE NOCASE LIMIT 5000`,
   )
     .bind(...bind)
     .all<SiswaRow>();
@@ -2093,6 +2515,7 @@ type SiswaInput = {
   nama: string;
   jenis_kelamin: "L" | "P" | null;
   kelas_id: number | null;
+  kelas_umum_id: number | null;
   tempat_lahir: string | null;
   tanggal_lahir: string | null;
   nama_orang_tua: string | null;
@@ -2109,8 +2532,10 @@ function bacaSiswaInput(body: JsonBody | null): { input?: SiswaInput; error?: st
   if (jenisKelamin === undefined) {
     return { error: "Jenis kelamin harus L (laki-laki) atau P (perempuan)." };
   }
-  const kelasId = idOpsional(body?.kelas_id);
-  if (kelasId === undefined) return { error: "Pilihan kelas/kelompok tidak valid." };
+  const kelasId = idOpsional(body?.kelompok_id ?? body?.kelas_id);
+  if (kelasId === undefined) return { error: "Pilihan kelompok tidak valid." };
+  const kelasUmumId = idOpsional(body?.kelas_umum_id);
+  if (kelasUmumId === undefined) return { error: "Pilihan kelas umum tidak valid." };
   const tanggalLahir = teksOpsional(body?.tanggal_lahir, 10);
   if (!tanggalValid(tanggalLahir)) {
     return { error: "Tanggal lahir harus berformat YYYY-MM-DD, contoh 2012-05-17." };
@@ -2127,6 +2552,7 @@ function bacaSiswaInput(body: JsonBody | null): { input?: SiswaInput; error?: st
       nama,
       jenis_kelamin: jenisKelamin,
       kelas_id: kelasId,
+      kelas_umum_id: kelasUmumId,
       tempat_lahir: teksOpsional(body?.tempat_lahir, 80),
       tanggal_lahir: tanggalLahir,
       nama_orang_tua: teksOpsional(body?.nama_orang_tua, 120),
@@ -2142,13 +2568,21 @@ async function periksaSiswa(
   db: D1Database,
   input: SiswaInput,
   kecualiId: number | null,
+  kelasUmumAda: boolean,
 ): Promise<string | null> {
   if (input.kelas_id !== null) {
     const kelas = await db
       .prepare("SELECT id FROM kelas WHERE id = ?")
       .bind(input.kelas_id)
       .first<{ id: number }>();
-    if (!kelas) return "Kelas/kelompok yang dipilih tidak ditemukan.";
+    if (!kelas) return "Kelompok yang dipilih tidak ditemukan.";
+  }
+  if (input.kelas_umum_id !== null && kelasUmumAda) {
+    const kelasUmum = await db
+      .prepare("SELECT id FROM kelas_umum WHERE id = ?")
+      .bind(input.kelas_umum_id)
+      .first<{ id: number }>();
+    if (!kelasUmum) return "Kelas umum yang dipilih tidak ditemukan.";
   }
   if (input.nis) {
     const duplikat = await db
@@ -2179,6 +2613,7 @@ function pernyataanTulisSiswa(
   db: D1Database,
   input: SiswaInput,
   id: number | null,
+  kelasUmumAda = true,
 ): D1PreparedStatement {
   const nilai = [
     input.nis,
@@ -2186,6 +2621,7 @@ function pernyataanTulisSiswa(
     input.nama,
     input.jenis_kelamin,
     input.kelas_id,
+    ...(kelasUmumAda ? [input.kelas_umum_id] : []),
     input.tempat_lahir,
     input.tanggal_lahir,
     input.nama_orang_tua,
@@ -2197,16 +2633,16 @@ function pernyataanTulisSiswa(
   if (id === null) {
     return db
       .prepare(
-        `INSERT INTO siswa (nis, nisn, nama, jenis_kelamin, kelas_id, tempat_lahir,
+        `INSERT INTO siswa (nis, nisn, nama, jenis_kelamin, kelas_id, ${kelasUmumAda ? "kelas_umum_id, " : ""}tempat_lahir,
           tanggal_lahir, nama_orang_tua, no_hp_orang_tua, alamat, tahun_ajaran, aktif)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ${kelasUmumAda ? "?, " : ""}?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(...nilai);
   }
   return db
     .prepare(
       `UPDATE siswa SET nis = ?, nisn = ?, nama = ?, jenis_kelamin = ?, kelas_id = ?,
-        tempat_lahir = ?, tanggal_lahir = ?, nama_orang_tua = ?, no_hp_orang_tua = ?,
+        ${kelasUmumAda ? "kelas_umum_id = ?, " : ""}tempat_lahir = ?, tanggal_lahir = ?, nama_orang_tua = ?, no_hp_orang_tua = ?,
         alamat = ?, tahun_ajaran = ?, aktif = ?, updated_at = datetime('now')
        WHERE id = ?`,
     )
@@ -2217,8 +2653,9 @@ async function tulisSiswa(
   db: D1Database,
   input: SiswaInput,
   id: number | null,
+  kelasUmumAda = true,
 ): Promise<number> {
-  const result = await pernyataanTulisSiswa(db, input, id).run();
+  const result = await pernyataanTulisSiswa(db, input, id, kelasUmumAda).run();
   return id ?? Number(result.meta.last_row_id);
 }
 
@@ -2234,10 +2671,14 @@ async function simpanSiswa(
   }
   const { input, error } = bacaSiswaInput(await readJson(c));
   if (error || !input) return c.json({ ok: false, message: error }, 400);
-  const masalah = await periksaSiswa(c.env.DB, input, id);
+  const kelasUmumAda = await kelasUmumSiap(c.env.DB);
+  if (input.kelas_umum_id !== null && !kelasUmumAda) {
+    return c.json({ ok: false, kode: "sql_0005_belum", message: PESAN_SQL_0005 }, 503);
+  }
+  const masalah = await periksaSiswa(c.env.DB, input, id, kelasUmumAda);
   if (masalah) return c.json({ ok: false, message: masalah }, 409);
-  const siswaId = await tulisSiswa(c.env.DB, input, id);
-  const row = await c.env.DB.prepare(`${PILIH_SISWA} WHERE s.id = ?`)
+  const siswaId = await tulisSiswa(c.env.DB, input, id, kelasUmumAda);
+  const row = await c.env.DB.prepare(`${pilihSiswa(kelasUmumAda)} WHERE s.id = ?`)
     .bind(siswaId)
     .first<SiswaRow>();
   return c.json(
@@ -2486,7 +2927,8 @@ const KOLOM_TEMPLATE = {
     "NISN",
     "Nama Siswa",
     "Jenis Kelamin",
-    "Kelas/Kelompok",
+    "Kelas Umum",
+    "Kelompok",
     "Tempat Lahir",
     "Tanggal Lahir",
     "Nama Orang Tua",
@@ -2537,6 +2979,7 @@ function bacaBarisImport(body: JsonBody | null): JsonBody[] | null {
 }
 
 async function nilaiImportSiswa(db: D1Database, rows: JsonBody[]) {
+  const kelasUmumAda = await kelasUmumSiap(db);
   const kelasRows = await db
     .prepare("SELECT id, nama FROM kelas")
     .all<{ id: number; nama: string }>();
@@ -2544,41 +2987,102 @@ async function nilaiImportSiswa(db: D1Database, rows: JsonBody[]) {
     (kelasRows.results ?? []).map((row) => [row.nama.trim().toLowerCase(), row.id]),
   );
   const kelasIds = new Set((kelasRows.results ?? []).map((row) => row.id));
+  const kelasUmumByNama = new Map<string, number>();
+  const kelasUmumIds = new Set<number>();
+  if (kelasUmumAda) {
+    const umumRows = await db
+      .prepare("SELECT id, nama FROM kelas_umum")
+      .all<{ id: number; nama: string }>();
+    for (const row of umumRows.results ?? []) {
+      kelasUmumByNama.set(row.nama.trim().toLowerCase(), row.id);
+      kelasUmumIds.add(row.id);
+    }
+  }
+  // Kelas umum yang belum ada akan dibuat otomatis saat import dijalankan
+  // (kelas pagi 7A..9F dan kelas Aliyah tidak perlu dibuat satu-satu).
+  // Kelompok sebaliknya harus sudah ada, agar salah ketik tidak menjadi
+  // kelompok baru.
+  const kelasUmumBaru = new Map<string, string>();
   // Ambil semua siswa yang sudah ada sekali jalan. Query per baris (NIS, NISN,
   // lalu pemeriksaan duplikat) membuat import ratusan baris menabrak batas
   // query D1 per permintaan Worker (50 di paket gratis) dan gagal total.
+  type SiswaAda = {
+    id: number;
+    nis: string | null;
+    nisn: string | null;
+    nama: string;
+    kelas_id: number | null;
+    kelas_umum_id: number | null;
+  };
   const siswaRows = await db
-    .prepare("SELECT id, nis, nisn, nama FROM siswa")
-    .all<{ id: number; nis: string | null; nisn: string | null; nama: string }>();
-  const siswaByNis = new Map<string, { id: number; nama: string }>();
-  const siswaByNisn = new Map<string, { id: number; nama: string }>();
+    .prepare(
+      kelasUmumAda
+        ? "SELECT id, nis, nisn, nama, kelas_id, kelas_umum_id FROM siswa"
+        : "SELECT id, nis, nisn, nama, kelas_id, NULL AS kelas_umum_id FROM siswa",
+    )
+    .all<SiswaAda>();
+  const siswaByNis = new Map<string, SiswaAda>();
+  const siswaByNisn = new Map<string, SiswaAda>();
+  const siswaById = new Map<number, SiswaAda>();
   for (const row of siswaRows.results ?? []) {
+    siswaById.set(row.id, row);
     if (row.nis) siswaByNis.set(row.nis, row);
     if (row.nisn) siswaByNisn.set(row.nisn, row);
   }
   const nisDiFile = new Map<string, number>();
   const nisnDiFile = new Map<string, number>();
-  const hasil: Array<HasilBaris & { input?: SiswaInput; existingId?: number }> = [];
+  const hasil: Array<
+    HasilBaris & { input?: SiswaInput; existingId?: number; kelasUmumBaruNama?: string }
+  > = [];
 
   for (const [index, row] of rows.entries()) {
     const baris = Number(row.baris) || index + 2;
     const namaTampil = teksWajib(row.nama, 120) || "(tanpa nama)";
-    const kelasNama = teksWajib(row.kelas_nama, 80);
-    let kelasId: unknown = row.kelas_id;
-    if (kelasNama) {
-      const ditemukan = kelasByNama.get(kelasNama.toLowerCase());
+    // Kolom lama "Kelas/Kelompok" (kelas_nama) dibaca sebagai Kelompok.
+    const kelompokNama = teksWajib(row.kelompok_nama ?? row.kelas_nama, 80);
+    let kelasId: unknown = row.kelompok_id ?? row.kelas_id;
+    if (kelompokNama) {
+      const ditemukan = kelasByNama.get(kelompokNama.toLowerCase());
       if (!ditemukan) {
         hasil.push({
           baris,
           nama: namaTampil,
           status: "bermasalah",
-          pesan: `Kelas/kelompok "${kelasNama}" belum ada di menu Master. Buat dulu kelasnya atau kosongkan kolom ini.`,
+          pesan: `Kelompok "${kelompokNama}" belum ada di menu Kelompok. Buat dulu kelompoknya atau kosongkan kolom Kelompok.`,
         });
         continue;
       }
       kelasId = ditemukan;
     }
-    const { input, error } = bacaSiswaInput({ ...row, kelas_id: kelasId });
+    const kelasUmumNama = teksWajib(row.kelas_umum_nama, 80);
+    let kelasUmumId: unknown = row.kelas_umum_id;
+    let kelasUmumBaruNama: string | undefined;
+    if (kelasUmumNama) {
+      if (!kelasUmumAda) {
+        hasil.push({
+          baris,
+          nama: namaTampil,
+          status: "bermasalah",
+          pesan: PESAN_SQL_0005,
+        });
+        continue;
+      }
+      const ditemukan = kelasUmumByNama.get(kelasUmumNama.toLowerCase());
+      if (ditemukan) {
+        kelasUmumId = ditemukan;
+      } else {
+        kelasUmumId = null;
+        kelasUmumBaruNama = kelasUmumNama;
+        if (!kelasUmumBaru.has(kelasUmumNama.toLowerCase())) {
+          kelasUmumBaru.set(kelasUmumNama.toLowerCase(), kelasUmumNama);
+        }
+      }
+    }
+    const { input, error } = bacaSiswaInput({
+      ...row,
+      kelas_id: kelasId,
+      kelas_umum_id: kelasUmumId,
+    });
     if (error || !input) {
       hasil.push({ baris, nama: namaTampil, status: "bermasalah", pesan: error ?? "Data tidak valid." });
       continue;
@@ -2626,7 +3130,13 @@ async function nilaiImportSiswa(db: D1Database, rows: JsonBody[]) {
     // diambil di atas supaya tidak ada query tambahan per baris.
     let masalah: string | null = null;
     if (input.kelas_id !== null && !kelasIds.has(input.kelas_id)) {
-      masalah = "Kelas/kelompok yang dipilih tidak ditemukan.";
+      masalah = "Kelompok yang dipilih tidak ditemukan.";
+    } else if (
+      input.kelas_umum_id !== null &&
+      kelasUmumAda &&
+      !kelasUmumIds.has(input.kelas_umum_id)
+    ) {
+      masalah = "Kelas umum yang dipilih tidak ditemukan.";
     } else if (input.nis) {
       const duplikat = siswaByNis.get(input.nis);
       if (duplikat && duplikat.id !== (existingId ?? null)) {
@@ -2643,18 +3153,37 @@ async function nilaiImportSiswa(db: D1Database, rows: JsonBody[]) {
       hasil.push({ baris, nama: input.nama, status: "bermasalah", pesan: masalah });
       continue;
     }
+    // Kolom Kelompok/Kelas Umum kosong pada siswa lama TIDAK menghapus
+    // penempatan lama; pada siswa baru berarti belum berkelompok/berkelas
+    // umum. Ini membuat import ulang 378 siswa (Kelompok kosong) aman.
+    if (existingId) {
+      const lama = siswaById.get(existingId);
+      if (lama) {
+        if (!kelompokNama && (row.kelompok_id ?? row.kelas_id) == null) {
+          input.kelas_id = lama.kelas_id;
+        }
+        if (!kelasUmumNama && row.kelas_umum_id == null) {
+          input.kelas_umum_id = lama.kelas_umum_id;
+        }
+      }
+    }
+    const catatanBaru = kelasUmumBaruNama
+      ? ` Kelas umum "${kelasUmumBaruNama}" belum ada dan akan dibuat otomatis.`
+      : "";
     hasil.push({
       baris,
       nama: input.nama,
       status: existingId ? "perbarui" : "baru",
-      pesan: existingId
-        ? "Data siswa yang sudah ada akan diperbarui."
-        : "Siswa baru akan ditambahkan.",
+      pesan:
+        (existingId
+          ? "Data siswa yang sudah ada akan diperbarui."
+          : "Siswa baru akan ditambahkan.") + catatanBaru,
       input,
       existingId,
+      kelasUmumBaruNama,
     });
   }
-  return hasil;
+  return { hasil, kelasUmumAda, kelasUmumBaru: [...kelasUmumBaru.values()] };
 }
 
 function ringkasanImport(hasil: HasilBaris[]) {
@@ -2679,10 +3208,11 @@ app.post(
         400,
       );
     }
-    const hasil = await nilaiImportSiswa(c.env.DB, rows);
+    const { hasil, kelasUmumBaru } = await nilaiImportSiswa(c.env.DB, rows);
     return c.json({
       ok: true,
       ringkasan: ringkasanImport(hasil),
+      kelas_umum_baru: kelasUmumBaru,
       baris: hasil.map(({ baris, nama, status, pesan }) => ({ baris, nama, status, pesan })),
     });
   },
@@ -2701,15 +3231,45 @@ app.post(
         400,
       );
     }
-    const hasil = await nilaiImportSiswa(c.env.DB, rows);
+    const { hasil, kelasUmumAda, kelasUmumBaru } = await nilaiImportSiswa(c.env.DB, rows);
+    // Buat kelas umum baru sekali jalan, lalu baca id-nya untuk baris siswa.
+    let kelasUmumDibuat = 0;
+    if (kelasUmumAda && kelasUmumBaru.length > 0) {
+      const buat = kelasUmumBaru.map((nama) =>
+        c.env.DB.prepare(
+          "INSERT OR IGNORE INTO kelas_umum (nama, aktif) VALUES (?, 1)",
+        ).bind(nama),
+      );
+      for (let i = 0; i < buat.length; i += 100) {
+        await c.env.DB.batch(buat.slice(i, i + 100));
+      }
+      const umumRows = await c.env.DB.prepare("SELECT id, nama FROM kelas_umum").all<{
+        id: number;
+        nama: string;
+      }>();
+      const umumByNama = new Map(
+        (umumRows.results ?? []).map((row) => [row.nama.trim().toLowerCase(), row.id]),
+      );
+      for (const nama of kelasUmumBaru) {
+        if (umumByNama.has(nama.toLowerCase())) kelasUmumDibuat += 1;
+      }
+      for (const item of hasil) {
+        if (item.input && item.kelasUmumBaruNama) {
+          item.input.kelas_umum_id =
+            umumByNama.get(item.kelasUmumBaruNama.toLowerCase()) ?? null;
+        }
+      }
+    }
     let ditambah = 0;
     let diperbarui = 0;
     // Tulis dengan batch (satu batch = satu query terhadap batas D1),
-    // bukan satu query per siswa.
+    // bukan satu query per siswa. Kolom non_muqim tidak disentuh import.
     const pernyataan: D1PreparedStatement[] = [];
     for (const item of hasil) {
       if (item.status === "bermasalah" || !item.input) continue;
-      pernyataan.push(pernyataanTulisSiswa(c.env.DB, item.input, item.existingId ?? null));
+      pernyataan.push(
+        pernyataanTulisSiswa(c.env.DB, item.input, item.existingId ?? null, kelasUmumAda),
+      );
       if (item.existingId) diperbarui += 1;
       else ditambah += 1;
     }
@@ -2719,9 +3279,15 @@ app.post(
     const gagal = hasil.filter((h) => h.status === "bermasalah");
     return c.json({
       ok: true,
-      ringkasan: { total: hasil.length, ditambah, diperbarui, gagal: gagal.length },
+      ringkasan: {
+        total: hasil.length,
+        ditambah,
+        diperbarui,
+        gagal: gagal.length,
+        kelas_umum_dibuat: kelasUmumDibuat,
+      },
       baris_gagal: gagal.map(({ baris, nama, pesan }) => ({ baris, nama, pesan })),
-      message: `Import selesai: ${ditambah} siswa ditambah, ${diperbarui} diperbarui, ${gagal.length} gagal.`,
+      message: `Import selesai: ${ditambah} siswa ditambah, ${diperbarui} diperbarui, ${gagal.length} gagal.${kelasUmumDibuat > 0 ? ` ${kelasUmumDibuat} kelas umum dibuat otomatis.` : ""}`,
     });
   },
 );
@@ -2761,7 +3327,7 @@ async function nilaiImportUstadz(db: D1Database, rows: JsonBody[]) {
           baris,
           nama: namaTampil,
           status: "bermasalah",
-          pesan: `Mapel/program "${mapelNama}" belum ada di menu Master. Buat dulu mapelnya atau kosongkan kolom ini.`,
+          pesan: `Mapel/program "${mapelNama}" belum ada di menu Kelompok & Mapel. Buat dulu mapelnya atau kosongkan kolom ini.`,
         });
         continue;
       }
@@ -2877,12 +3443,13 @@ app.post(
 );
 
 // ===== Absensi 3 sesi: Pagi, Sore, Malam (migrasi 0004) =====
-// Daftar siswa adalah siswa aktif efektif kelas itu pada hari tanggal
+// Daftar siswa adalah siswa aktif efektif KELOMPOK itu pada hari tanggal
 // tersebut: anggota utama yang tidak cabang keluar + siswa cabang masuk.
-// kelas_id yang dicatat adalah kelas efektif saat absen, sehingga rekap per
-// kelas tetap stabil walau pengaturan cabang berubah sesudahnya. Bila status
-// yang sama disimpan ulang dari kelas efektif lain (cabang berubah), baris
-// yang sama diperbarui dan kelas_id-nya mengikuti kelas efektif terakhir.
+// kelas_id yang dicatat adalah kelompok efektif saat absen, sehingga rekap
+// per kelompok tetap stabil walau pengaturan cabang berubah sesudahnya.
+// Bila status yang sama disimpan ulang dari kelompok efektif lain (cabang
+// berubah), baris yang sama diperbarui dan kelas_id-nya mengikuti kelompok
+// efektif terakhir. Kelas umum tidak menentukan absensi.
 
 const MAKS_ABSENSI = 1000;
 
@@ -2932,6 +3499,7 @@ type BarisAbsensiKelasRow = {
   jenis_kelamin: string | null;
   kelas_utama_id: number | null;
   kelas_utama_nama: string | null;
+  kelas_umum_nama: string | null;
   status: string | null;
   keterangan: string | null;
 };
@@ -2970,16 +3538,19 @@ app.get(
     const kelasId = Number(c.req.query("kelas_id"));
     const kelas = await ambilKelasAtau404(c, kelasId);
     if (!kelas) {
-      return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+      return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
     }
     const hari = hariDariTanggal(tanggal);
+    const kelasUmumAda = await kelasUmumSiap(c.env.DB);
     const result = await c.env.DB.prepare(
       `SELECT s.id AS siswa_id, s.nis, s.nisn, s.nama, s.jenis_kelamin,
               s.kelas_id AS kelas_utama_id, ku.nama AS kelas_utama_nama,
+              ${kelasUmumAda ? "kum.nama" : "NULL"} AS kelas_umum_nama,
               a.status, a.keterangan
        ${PILIH_EFEKTIF.replace(
          "FROM siswa s",
          `FROM siswa s
+          ${kelasUmumAda ? "LEFT JOIN kelas_umum kum ON kum.id = s.kelas_umum_id" : ""}
           LEFT JOIN absensi a
             ON a.siswa_id = s.id AND a.tanggal = ? AND a.sesi = ?`,
        )}
@@ -2990,6 +3561,8 @@ app.get(
       .all<BarisAbsensiKelasRow>();
     const baris = (result.results ?? []).map((row) => ({
       ...row,
+      kelompok_utama_id: row.kelas_utama_id,
+      kelompok_utama_nama: row.kelas_utama_nama,
       sumber: row.kelas_utama_id === kelasId ? "utama" : "cabang",
     }));
     const ringkasan = { hadir: 0, sakit: 0, izin: 0, alpa: 0, belum: 0 };
@@ -3008,6 +3581,7 @@ app.get(
       hari,
       nama_hari: NAMA_HARI[hari - 1],
       kelas: { id: kelas.id, nama: kelas.nama, aktif: kelas.aktif === 1 },
+      kelompok: { id: kelas.id, nama: kelas.nama, aktif: kelas.aktif === 1 },
       baris,
       ringkasan,
       total: baris.length,
@@ -3042,7 +3616,7 @@ app.put(
     const kelasId = Number(body?.kelas_id);
     const kelas = await ambilKelasAtau404(c, kelasId);
     if (!kelas) {
-      return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+      return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
     }
     const mentah = body?.baris;
     if (!Array.isArray(mentah) || mentah.length === 0) {
@@ -3105,7 +3679,7 @@ app.put(
       return c.json(
         {
           ok: false,
-          message: `Ada ${tidakEfektif.length} siswa yang hari ${NAMA_HARI[hari - 1]} tidak efektif di kelas "${kelas.nama}" (mungkin cabang ke kelas lain atau nonaktif). Muat ulang halaman lalu coba lagi.`,
+          message: `Ada ${tidakEfektif.length} siswa yang hari ${NAMA_HARI[hari - 1]} tidak efektif di kelompok "${kelas.nama}" (mungkin cabang ke kelompok lain atau nonaktif). Muat ulang halaman lalu coba lagi.`,
         },
         400,
       );
@@ -3136,9 +3710,10 @@ app.put(
       sesi,
       tanggal,
       kelas: { id: kelas.id, nama: kelas.nama },
+      kelompok: { id: kelas.id, nama: kelas.nama },
       tersimpan: isian.length,
       ringkasan,
-      message: `Absen ${SESI_LABEL[sesi]} kelas "${kelas.nama}" ${tanggal} disimpan: ${ringkasan.hadir} hadir, ${ringkasan.sakit} sakit, ${ringkasan.izin} izin, ${ringkasan.alpa} alpa.`,
+      message: `Absen ${SESI_LABEL[sesi]} kelompok "${kelas.nama}" ${tanggal} disimpan: ${ringkasan.hadir} hadir, ${ringkasan.sakit} sakit, ${ringkasan.izin} izin, ${ringkasan.alpa} alpa.`,
     });
   },
 );
@@ -3150,6 +3725,7 @@ type RekapAbsensiRow = {
   nama: string;
   jenis_kelamin: string | null;
   kelas_utama_nama: string | null;
+  kelas_umum_nama: string | null;
   hadir: number;
   sakit: number;
   izin: number;
@@ -3179,15 +3755,17 @@ async function balasRekapAbsensi(
   const kelasId = Number(c.req.query("kelas_id"));
   const kelas = await ambilKelasAtau404(c, kelasId);
   if (!kelas) {
-    return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+    return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
   }
   // Roster rekap: siswa aktif anggota utama kelas ini, siswa yang cabang ke
   // kelas ini pada hari apa pun, dan siswa yang punya catatan di kelas ini
   // pada bulan+sesi tersebut. Hitungan hanya dari catatan kelas_id ini,
   // sehingga stabil walau cabang berubah sesudah absen dicatat.
+  const kelasUmumAda = await kelasUmumSiap(c.env.DB);
   const result = await c.env.DB.prepare(
     `SELECT s.id AS siswa_id, s.nis, s.nisn, s.nama, s.jenis_kelamin,
             ku.nama AS kelas_utama_nama,
+            ${kelasUmumAda ? "kum.nama" : "NULL"} AS kelas_umum_nama,
             SUM(CASE WHEN a.status = 'H' THEN 1 ELSE 0 END) AS hadir,
             SUM(CASE WHEN a.status = 'S' THEN 1 ELSE 0 END) AS sakit,
             SUM(CASE WHEN a.status = 'I' THEN 1 ELSE 0 END) AS izin,
@@ -3195,6 +3773,7 @@ async function balasRekapAbsensi(
             COUNT(a.id) AS total
      FROM siswa s
      LEFT JOIN kelas ku ON ku.id = s.kelas_id
+     ${kelasUmumAda ? "LEFT JOIN kelas_umum kum ON kum.id = s.kelas_umum_id" : ""}
      LEFT JOIN absensi a
        ON a.siswa_id = s.id AND a.kelas_id = ? AND a.sesi = ?
           AND substr(a.tanggal, 1, 7) = ?
@@ -3214,6 +3793,7 @@ async function balasRekapAbsensi(
     .all<RekapAbsensiRow>();
   const rekap = (result.results ?? []).map((row) => ({
     ...row,
+    kelompok_utama_nama: row.kelas_utama_nama,
     persen_hadir:
       row.total > 0 ? Math.round((row.hadir / row.total) * 1000) / 10 : null,
   }));
@@ -3223,6 +3803,7 @@ async function balasRekapAbsensi(
     sesi_label: SESI_LABEL[sesi],
     bulan,
     kelas: { id: kelas.id, nama: kelas.nama, aktif: kelas.aktif === 1 },
+    kelompok: { id: kelas.id, nama: kelas.nama, aktif: kelas.aktif === 1 },
     rekap,
     total: rekap.length,
   });
@@ -3293,6 +3874,7 @@ type SiswaNonMuqimRow = {
   jenis_kelamin: string | null;
   kelas_id: number | null;
   kelas_nama: string | null;
+  kelas_umum_nama: string | null;
   aktif: number;
   non_muqim: number;
 };
@@ -3327,11 +3909,15 @@ app.get(
       bind.push(pola, pola, pola);
     }
     const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const kelasUmumAda = await kelasUmumSiap(c.env.DB);
     const [daftar, terpilih] = await Promise.all([
       c.env.DB.prepare(
         `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
-                k.nama AS kelas_nama, s.aktif, s.non_muqim
+                k.nama AS kelas_nama,
+                ${kelasUmumAda ? "kum.nama" : "NULL"} AS kelas_umum_nama,
+                s.aktif, s.non_muqim
          FROM siswa s LEFT JOIN kelas k ON k.id = s.kelas_id
+         ${kelasUmumAda ? "LEFT JOIN kelas_umum kum ON kum.id = s.kelas_umum_id" : ""}
          ${whereSql}
          ORDER BY s.non_muqim DESC, s.aktif DESC, k.nama COLLATE NOCASE, s.nama COLLATE NOCASE
          LIMIT ?`,
@@ -3349,6 +3935,8 @@ app.get(
       jenis_kelamin: row.jenis_kelamin,
       kelas_id: row.kelas_id,
       kelas_nama: row.kelas_nama,
+      kelompok_nama: row.kelas_nama,
+      kelas_umum_nama: row.kelas_umum_nama,
       aktif: row.aktif === 1,
       non_muqim: row.non_muqim === 1,
     }));
@@ -3462,6 +4050,7 @@ type BarisAbsensiRow = {
   nama: string;
   jenis_kelamin: string | null;
   kelas_nama: string | null;
+  kelas_umum_nama: string | null;
   status: string | null;
   keterangan: string | null;
 };
@@ -3479,11 +4068,15 @@ app.get(
         400,
       );
     }
+    const kelasUmumAda = await kelasUmumSiap(c.env.DB);
     const result = await c.env.DB.prepare(
       `SELECT s.id AS siswa_id, s.nis, s.nisn, s.nama, s.jenis_kelamin,
-              k.nama AS kelas_nama, a.status, a.keterangan
+              k.nama AS kelas_nama,
+              ${kelasUmumAda ? "kum.nama" : "NULL"} AS kelas_umum_nama,
+              a.status, a.keterangan
        FROM siswa s
        LEFT JOIN kelas k ON k.id = s.kelas_id
+       ${kelasUmumAda ? "LEFT JOIN kelas_umum kum ON kum.id = s.kelas_umum_id" : ""}
        LEFT JOIN absensi_non_muqim a ON a.siswa_id = s.id AND a.tanggal = ?
        WHERE s.non_muqim = 1 AND s.aktif = 1
        ORDER BY k.nama COLLATE NOCASE, s.nama COLLATE NOCASE
@@ -3491,7 +4084,10 @@ app.get(
     )
       .bind(tanggal, MAKS_NON_MUQIM)
       .all<BarisAbsensiRow>();
-    const baris = result.results ?? [];
+    const baris = (result.results ?? []).map((row) => ({
+      ...row,
+      kelompok_nama: row.kelas_nama,
+    }));
     const ringkasan = { hadir: 0, sakit: 0, izin: 0, alpa: 0, belum: 0 };
     for (const row of baris) {
       if (row.status === "H") ringkasan.hadir += 1;
@@ -3618,6 +4214,7 @@ type RekapNonMuqimRow = {
   nama: string;
   jenis_kelamin: string | null;
   kelas_nama: string | null;
+  kelas_umum_nama: string | null;
   hadir: number;
   sakit: number;
   izin: number;
@@ -3632,10 +4229,12 @@ function bulanValid(bulan: string): boolean {
 }
 
 async function ambilRekapNonMuqim(db: D1Database, bulan: string) {
+  const kelasUmumAda = await kelasUmumSiap(db);
   const result = await db
     .prepare(
       `SELECT s.id AS siswa_id, s.nis, s.nisn, s.nama, s.jenis_kelamin,
               k.nama AS kelas_nama,
+              ${kelasUmumAda ? "kum.nama" : "NULL"} AS kelas_umum_nama,
               SUM(CASE WHEN a.status = 'H' THEN 1 ELSE 0 END) AS hadir,
               SUM(CASE WHEN a.status = 'S' THEN 1 ELSE 0 END) AS sakit,
               SUM(CASE WHEN a.status = 'I' THEN 1 ELSE 0 END) AS izin,
@@ -3643,6 +4242,7 @@ async function ambilRekapNonMuqim(db: D1Database, bulan: string) {
               COUNT(a.id) AS total
        FROM siswa s
        LEFT JOIN kelas k ON k.id = s.kelas_id
+       ${kelasUmumAda ? "LEFT JOIN kelas_umum kum ON kum.id = s.kelas_umum_id" : ""}
        LEFT JOIN absensi_non_muqim a
          ON a.siswa_id = s.id AND substr(a.tanggal, 1, 7) = ?
        WHERE s.non_muqim = 1 AND s.aktif = 1
@@ -3654,6 +4254,7 @@ async function ambilRekapNonMuqim(db: D1Database, bulan: string) {
     .all<RekapNonMuqimRow>();
   return (result.results ?? []).map((row) => ({
     ...row,
+    kelompok_nama: row.kelas_nama,
     persen_hadir:
       row.total > 0 ? Math.round((row.hadir / row.total) * 1000) / 10 : null,
   }));

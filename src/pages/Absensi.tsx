@@ -102,7 +102,7 @@ export default function Absensi({ pengaturan, saklar }: Props) {
       })
       .catch((err: unknown) => {
         if (batal) return;
-        setError(err instanceof Error ? err.message : "Daftar kelas gagal dimuat.");
+        setError(err instanceof Error ? err.message : "Daftar kelompok gagal dimuat.");
         setMemuat(false);
       });
     return () => {
@@ -174,7 +174,8 @@ export default function Absensi({ pengaturan, saklar }: Props) {
         item.nama.toLowerCase().includes(kata) ||
         (item.nis ?? "").toLowerCase().includes(kata) ||
         (item.nisn ?? "").toLowerCase().includes(kata) ||
-        (item.kelas_utama_nama ?? "").toLowerCase().includes(kata),
+        (item.kelompok_utama_nama ?? "").toLowerCase().includes(kata) ||
+        (item.kelas_umum_nama ?? "").toLowerCase().includes(kata),
     );
   }, [baris, cari]);
 
@@ -275,7 +276,7 @@ export default function Absensi({ pengaturan, saklar }: Props) {
         data.rekap,
         bulan,
         SESI_LABEL[sesi],
-        kelasTerpilih?.nama ?? "Kelas",
+        kelasTerpilih?.nama ?? "Kelompok",
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Export Excel gagal.");
@@ -290,15 +291,16 @@ export default function Absensi({ pengaturan, saklar }: Props) {
         `/api/absensi/rekap/cetak-data?sesi=${sesi}&bulan=${encodeURIComponent(bulan)}&kelas_id=${kelasId}`,
       );
       cetakTabel({
-        judul: `Rekap Absen ${SESI_LABEL[sesi]} — ${kelasTerpilih?.nama ?? "Kelas"} — ${labelBulan(bulan)}`,
+        judul: `Rekap Absen ${SESI_LABEL[sesi]} — ${kelasTerpilih?.nama ?? "Kelompok"} — ${labelBulan(bulan)}`,
         namaMadrasah: pengaturan.nama_madrasah,
         tahunAjaran: pengaturan.tahun_ajaran,
         semester: pengaturan.semester,
-        kolom: ["No", "Nama Siswa", "Kelas Utama", "Hadir", "Sakit", "Izin", "Alpa", "Total", "% Hadir"],
+        kolom: ["No", "Nama Siswa", "Kelas Umum", "Kelompok Utama", "Hadir", "Sakit", "Izin", "Alpa", "Total", "% Hadir"],
         baris: data.rekap.map((r, indeks) => [
           String(indeks + 1),
           r.nama,
-          r.kelas_utama_nama ?? "—",
+          r.kelas_umum_nama ?? "—",
+          r.kelompok_utama_nama ?? "—",
           String(r.hadir),
           String(r.sakit),
           String(r.izin),
@@ -374,14 +376,15 @@ export default function Absensi({ pengaturan, saklar }: Props) {
           </div>
         </div>
         <p className="mt-3 text-sm leading-6 text-gray-500">
-          Absen {SESI_LABEL[sesi]} per kelas. Daftar siswa mengikuti kelas efektif
-          pada hari tanggal yang dipilih: siswa cabang masuk ikut di kelas
-          cabangnya, siswa yang hari itu cabang keluar tidak muncul di kelas utama.
+          Absen {SESI_LABEL[sesi]} per kelompok. Daftar siswa mengikuti kelompok
+          efektif pada hari tanggal yang dipilih: siswa cabang masuk ikut di
+          kelompok cabangnya, siswa yang hari itu cabang keluar tidak muncul di
+          kelompok utama. Kelas umum hanya keterangan.
         </p>
         <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_220px]">
           <div>
             <label className="mb-1.5 block text-sm font-medium text-gray-700" htmlFor="absensi-kelas">
-              Kelas/Kelompok
+              Kelompok
             </label>
             <select
               id="absensi-kelas"
@@ -393,7 +396,7 @@ export default function Absensi({ pengaturan, saklar }: Props) {
               }}
             >
               {daftarKelas.length === 0 ? (
-                <option value="">Belum ada kelas aktif</option>
+                <option value="">Belum ada kelompok aktif</option>
               ) : null}
               {daftarKelas.map((kelas) => (
                 <option key={kelas.id} value={kelas.id}>
@@ -460,7 +463,7 @@ export default function Absensi({ pengaturan, saklar }: Props) {
             </div>
             <input
               className={inputClass}
-              placeholder="Cari nama, NIS, NISN, atau kelas utama..."
+              placeholder="Cari nama, NIS, NISN, kelas umum, atau kelompok utama..."
               value={cari}
               onChange={(event) => setCari(event.target.value)}
             />
@@ -472,17 +475,17 @@ export default function Absensi({ pengaturan, saklar }: Props) {
           </div>
 
           {memuat ? (
-            <p className="p-5 text-sm text-gray-500">Memuat daftar siswa kelas ini...</p>
+            <p className="p-5 text-sm text-gray-500">Memuat daftar siswa kelompok ini...</p>
           ) : daftarKelas.length === 0 ? (
             <p className="p-5 text-sm leading-6 text-gray-500">
-              Belum ada kelas/kelompok aktif. Buat kelas dulu di menu
-              Kelas/Kelompok &amp; Mapel, lalu centang anggotanya.
+              Belum ada kelompok aktif. Buat kelompok dulu di menu
+              Kelompok &amp; Mapel, lalu centang anggotanya.
             </p>
           ) : baris.length === 0 ? (
             <p className="p-5 text-sm leading-6 text-gray-500">
               {error
                 ? "Daftar siswa belum dapat dimuat."
-                : `Tidak ada siswa efektif di kelas ini pada ${labelTanggal(tanggal)}. Periksa anggota kelas utama dan cabang hari itu di menu Kelas/Kelompok & Mapel.`}
+                : `Tidak ada siswa efektif di kelompok ini pada ${labelTanggal(tanggal)}. Periksa anggota kelompok utama dan cabang hari itu di menu Kelompok & Mapel.`}
             </p>
           ) : tampil.length === 0 ? (
             <p className="p-5 text-sm text-gray-500">
@@ -514,8 +517,9 @@ export default function Absensi({ pengaturan, saklar }: Props) {
                           <span className="truncate">
                             {[
                               item.sumber === "cabang"
-                                ? `utama: ${item.kelas_utama_nama ?? "belum berkelas"}`
-                                : "kelas utama",
+                                ? `utama: ${item.kelompok_utama_nama ?? "belum berkelompok"}`
+                                : "kelompok utama",
+                              item.kelas_umum_nama ? `Kelas ${item.kelas_umum_nama}` : "",
                               item.nis ? `NIS ${item.nis}` : "",
                               item.jenis_kelamin === "L"
                                 ? "Laki-laki"
@@ -585,7 +589,7 @@ export default function Absensi({ pengaturan, saklar }: Props) {
             <p className="text-sm text-gray-600">
               Rekap Absen {SESI_LABEL[sesi]} · {kelasTerpilih?.nama ?? "—"} ·{" "}
               {labelBulan(bulan)} · {rekap.length} siswa. Persentase dihitung dari
-              hari yang tercatat di kelas ini.
+              hari yang tercatat di kelompok ini.
             </p>
             <div className="ml-auto flex gap-2">
               {saklar.fitur.export_excel ? (
@@ -616,7 +620,7 @@ export default function Absensi({ pengaturan, saklar }: Props) {
             <p className="p-5 text-sm leading-6 text-gray-500">
               {error
                 ? "Rekap belum dapat dimuat."
-                : "Belum ada siswa untuk direkap di kelas ini."}
+                : "Belum ada siswa untuk direkap di kelompok ini."}
             </p>
           ) : (
             <div className="overflow-x-auto p-2 sm:p-3">
@@ -625,7 +629,8 @@ export default function Absensi({ pengaturan, saklar }: Props) {
                   <tr>
                     <th className="px-3 py-2.5">No</th>
                     <th className="sticky left-0 bg-gray-50 px-3 py-2.5">Nama Siswa</th>
-                    <th className="px-3 py-2.5">Kelas Utama</th>
+                    <th className="px-3 py-2.5">Kelas Umum</th>
+                    <th className="px-3 py-2.5">Kelompok Utama</th>
                     <th className="px-3 py-2.5 text-center">Hadir</th>
                     <th className="px-3 py-2.5 text-center">Sakit</th>
                     <th className="px-3 py-2.5 text-center">Izin</th>
@@ -641,7 +646,8 @@ export default function Absensi({ pengaturan, saklar }: Props) {
                       <td className="sticky left-0 max-w-[190px] truncate bg-white px-3 py-2.5 font-semibold text-gray-900" title={r.nama}>
                         {r.nama}
                       </td>
-                      <td className="px-3 py-2.5 text-gray-600">{r.kelas_utama_nama ?? "—"}</td>
+                      <td className="px-3 py-2.5 text-gray-600">{r.kelas_umum_nama ?? "—"}</td>
+                      <td className="px-3 py-2.5 text-gray-600">{r.kelompok_utama_nama ?? "—"}</td>
                       <td className="px-3 py-2.5 text-center font-semibold text-emerald-700">{r.hadir}</td>
                       <td className="px-3 py-2.5 text-center text-gray-700">{r.sakit}</td>
                       <td className="px-3 py-2.5 text-center text-gray-700">{r.izin}</td>

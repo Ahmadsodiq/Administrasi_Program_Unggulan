@@ -7,6 +7,7 @@ const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Siswa = lazy(() => import("./pages/Siswa"));
 const Ustadz = lazy(() => import("./pages/Ustadz"));
 const Master = lazy(() => import("./pages/Master"));
+const KelasUmum = lazy(() => import("./pages/KelasUmum"));
 const NonMuqim = lazy(() => import("./pages/NonMuqim"));
 const Absensi = lazy(() => import("./pages/Absensi"));
 const Pengaturan = lazy(() => import("./pages/Pengaturan"));
@@ -38,8 +39,14 @@ const MENU: MenuItem[] = [
     roles: ["admin", "pengelola"],
   },
   {
-    key: "master",
-    label: "Kelas/Kelompok & Mapel",
+    key: "kelas",
+    label: "Kelas",
+    grup: "Data",
+    roles: ["admin", "pengelola"],
+  },
+  {
+    key: "kelompok",
+    label: "Kelompok & Mapel",
     grup: "Data",
     roles: ["admin", "pengelola"],
   },
@@ -49,7 +56,7 @@ const MENU: MenuItem[] = [
     grup: "Operasional",
     roles: SEMUA_PERAN,
     keterangan:
-      "Jadwal pelajaran sore per kelas atau kelompok, per hari dan jam, beserta ustadz pengampunya.",
+      "Jadwal pelajaran sore per kelompok, per hari dan jam, beserta ustadz pengampunya.",
     tahap: "Tahap 3 · Operasional",
   },
   {
@@ -126,6 +133,14 @@ function MenuIcon({ menuKey }: { menuKey: MenuKey }) {
           <path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5" />
         </svg>
       );
+    case "kelas":
+      return (
+        <svg {...common}>
+          <path d="M3 21h18M5 21V8l7-5 7 5v13" />
+          <path d="M9.5 21v-6h5v6" />
+        </svg>
+      );
+    case "kelompok":
     case "master":
       return (
         <svg {...common}>
@@ -346,6 +361,8 @@ function LayarAuth({
 
 function menuDariHash(): MenuKey {
   const hash = window.location.hash.replace(/^#\/?/, "");
+  // Tautan lama #/master kini membuka menu Kelompok.
+  if (hash === "master") return "kelompok";
   return MENU.some((item) => item.key === hash) ? (hash as MenuKey) : "dashboard";
 }
 
@@ -610,7 +627,9 @@ export default function App() {
               />
             ) : menuAktif === "ustadz" && user.role !== "ustadz" ? (
               <Ustadz pengaturan={status.pengaturan} saklar={status.saklar} />
-            ) : menuAktif === "master" && user.role !== "ustadz" ? (
+            ) : menuAktif === "kelas" && user.role !== "ustadz" ? (
+              <KelasUmum />
+            ) : menuAktif === "kelompok" && user.role !== "ustadz" ? (
               <Master />
             ) : menuAktif === "absensi" ? (
               <Absensi

@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 import { api } from "../lib/api";
 import type {
   Kelas,
+  KelasUmum,
   Paginasi,
   PengaturanPublik,
   Saklar,
@@ -38,6 +39,7 @@ type FormSiswa = {
   nama: string;
   jenis_kelamin: string;
   kelas_id: string;
+  kelas_umum_id: string;
   tempat_lahir: string;
   tanggal_lahir: string;
   nama_orang_tua: string;
@@ -53,6 +55,7 @@ const FORM_KOSONG: FormSiswa = {
   nama: "",
   jenis_kelamin: "",
   kelas_id: "",
+  kelas_umum_id: "",
   tempat_lahir: "",
   tanggal_lahir: "",
   nama_orang_tua: "",
@@ -66,6 +69,7 @@ export default function Siswa({ user, pengaturan, saklar }: Props) {
   const bisaTulis = user.role === "admin" || user.role === "pengelola";
   const [daftar, setDaftar] = useState<SiswaTipe[]>([]);
   const [kelas, setKelas] = useState<Kelas[]>([]);
+  const [kelasUmum, setKelasUmum] = useState<KelasUmum[]>([]);
   const [paginasi, setPaginasi] = useState<Paginasi>({
     total: 0,
     halaman: 1,
@@ -75,6 +79,7 @@ export default function Siswa({ user, pengaturan, saklar }: Props) {
   const [halaman, setHalaman] = useState(1);
   const [cari, setCari] = useState("");
   const [kelasFilter, setKelasFilter] = useState("");
+  const [kelasUmumFilter, setKelasUmumFilter] = useState("");
   const [aktifFilter, setAktifFilter] = useState("1");
   const [error, setError] = useState("");
   const [sukses, setSukses] = useState("");
@@ -89,10 +94,11 @@ export default function Siswa({ user, pengaturan, saklar }: Props) {
   const querySaring = useCallback(() => {
     const params = new URLSearchParams();
     if (cari.trim()) params.set("cari", cari.trim());
-    if (kelasFilter) params.set("kelas_id", kelasFilter);
+    if (kelasFilter) params.set("kelompok_id", kelasFilter);
+    if (kelasUmumFilter) params.set("kelas_umum_id", kelasUmumFilter);
     if (aktifFilter) params.set("aktif", aktifFilter);
     return params;
-  }, [cari, kelasFilter, aktifFilter]);
+  }, [cari, kelasFilter, kelasUmumFilter, aktifFilter]);
 
   const muat = useCallback(async () => {
     setMemuat(true);
@@ -124,6 +130,9 @@ export default function Siswa({ user, pengaturan, saklar }: Props) {
     api<{ ok: boolean; kelas: Kelas[] }>("/api/kelas")
       .then((data) => setKelas(data.kelas))
       .catch(() => undefined);
+    api<{ ok: boolean; kelas_umum: KelasUmum[] }>("/api/kelas-umum")
+      .then((data) => setKelasUmum(data.kelas_umum))
+      .catch(() => undefined);
   }, []);
 
   function ubahForm(kunci: keyof FormSiswa, nilai: string | boolean) {
@@ -144,6 +153,7 @@ export default function Siswa({ user, pengaturan, saklar }: Props) {
       nama: siswa.nama,
       jenis_kelamin: siswa.jenis_kelamin ?? "",
       kelas_id: siswa.kelas_id ? String(siswa.kelas_id) : "",
+      kelas_umum_id: siswa.kelas_umum_id ? String(siswa.kelas_umum_id) : "",
       tempat_lahir: siswa.tempat_lahir ?? "",
       tanggal_lahir: siswa.tanggal_lahir ?? "",
       nama_orang_tua: siswa.nama_orang_tua ?? "",
@@ -168,6 +178,7 @@ export default function Siswa({ user, pengaturan, saklar }: Props) {
           body: JSON.stringify({
             ...form,
             kelas_id: form.kelas_id ? Number(form.kelas_id) : null,
+            kelas_umum_id: form.kelas_umum_id ? Number(form.kelas_umum_id) : null,
           }),
         },
       );
@@ -225,14 +236,15 @@ export default function Siswa({ user, pengaturan, saklar }: Props) {
         namaMadrasah: pengaturan.nama_madrasah,
         tahunAjaran: pengaturan.tahun_ajaran,
         semester: pengaturan.semester,
-        kolom: ["No", "NIS", "NISN", "Nama Siswa", "JK", "Kelas/Kelompok", "Nama Orang Tua", "No HP Orang Tua"],
+        kolom: ["No", "NIS", "NISN", "Nama Siswa", "JK", "Kelas Umum", "Kelompok", "Nama Orang Tua", "No HP Orang Tua"],
         baris: data.siswa.map((s, i) => [
           String(i + 1),
           s.nis ?? "",
           s.nisn ?? "",
           s.nama,
           s.jenis_kelamin ?? "",
-          s.kelas_nama ?? "",
+          s.kelas_umum_nama ?? "",
+          s.kelompok_nama ?? "",
           s.nama_orang_tua ?? "",
           s.no_hp_orang_tua ?? "",
         ]),
@@ -292,10 +304,10 @@ export default function Siswa({ user, pengaturan, saklar }: Props) {
             ) : null}
           </div>
         </div>
-        <div className="mt-4 grid gap-2 sm:grid-cols-3">
+        <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
           <input
             className={inputClass}
-            placeholder="Cari nama, NIS, atau NISN..."
+            placeholder="Cari nama, NIS, NISN, kelas, atau kelompok..."
             value={cari}
             onChange={(event) => {
               setCari(event.target.value);
@@ -304,14 +316,32 @@ export default function Siswa({ user, pengaturan, saklar }: Props) {
           />
           <select
             className={inputClass}
+            value={kelasUmumFilter}
+            onChange={(event) => {
+              setKelasUmumFilter(event.target.value);
+              setHalaman(1);
+            }}
+            aria-label="Saring kelas umum"
+          >
+            <option value="">Semua kelas umum</option>
+            <option value="tanpa">Belum berkelas umum</option>
+            {kelasUmum.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.nama}
+                {item.aktif ? "" : " (nonaktif)"}
+              </option>
+            ))}
+          </select>
+          <select
+            className={inputClass}
             value={kelasFilter}
             onChange={(event) => {
               setKelasFilter(event.target.value);
               setHalaman(1);
             }}
           >
-            <option value="">Semua kelas/kelompok</option>
-            <option value="tanpa">Belum berkelas</option>
+            <option value="">Semua kelompok</option>
+            <option value="tanpa">Belum berkelompok</option>
             {kelas.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.nama}
@@ -356,7 +386,8 @@ export default function Siswa({ user, pengaturan, saklar }: Props) {
                     <th className="sticky left-0 bg-gray-50 px-4 py-3">Nama Siswa</th>
                     <th className="px-4 py-3">NIS / NISN</th>
                     <th className="px-4 py-3">JK</th>
-                    <th className="px-4 py-3">Kelas/Kelompok</th>
+                    <th className="px-4 py-3">Kelas Umum</th>
+                    <th className="px-4 py-3">Kelompok</th>
                     <th className="px-4 py-3">Orang Tua</th>
                     <th className="px-4 py-3">Status</th>
                     {bisaTulis ? <th className="px-4 py-3 text-right">Aksi</th> : null}
@@ -378,7 +409,10 @@ export default function Siswa({ user, pengaturan, saklar }: Props) {
                         {siswa.jenis_kelamin ?? "—"}
                       </td>
                       <td className="px-4 py-3 text-gray-600">
-                        {siswa.kelas_nama ?? "Belum berkelas"}
+                        {siswa.kelas_umum_nama ?? "Belum berkelas umum"}
+                      </td>
+                      <td className="px-4 py-3 text-gray-600">
+                        {siswa.kelompok_nama ?? "Belum berkelompok"}
                         {(siswa.cabang ?? []).length > 0 ? (
                           <span className="block text-xs text-sky-700">
                             {(siswa.cabang ?? [])
@@ -478,14 +512,31 @@ export default function Siswa({ user, pengaturan, saklar }: Props) {
               </select>
             </div>
             <div>
-              <label className={labelClass} htmlFor="siswa-kelas">Kelas/kelompok</label>
+              <label className={labelClass} htmlFor="siswa-kelas-umum">Kelas umum</label>
+              <select
+                id="siswa-kelas-umum"
+                className={inputClass}
+                value={form.kelas_umum_id}
+                onChange={(e) => ubahForm("kelas_umum_id", e.target.value)}
+              >
+                <option value="">Belum berkelas umum</option>
+                {kelasUmum.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.nama}
+                    {item.aktif ? "" : " (nonaktif)"}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={labelClass} htmlFor="siswa-kelas">Kelompok</label>
               <select
                 id="siswa-kelas"
                 className={inputClass}
                 value={form.kelas_id}
                 onChange={(e) => ubahForm("kelas_id", e.target.value)}
               >
-                <option value="">Belum berkelas</option>
+                <option value="">Belum berkelompok</option>
                 {kelas.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.nama}
