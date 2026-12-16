@@ -8,6 +8,7 @@ const Siswa = lazy(() => import("./pages/Siswa"));
 const Ustadz = lazy(() => import("./pages/Ustadz"));
 const Master = lazy(() => import("./pages/Master"));
 const NonMuqim = lazy(() => import("./pages/NonMuqim"));
+const Absensi = lazy(() => import("./pages/Absensi"));
 const Pengaturan = lazy(() => import("./pages/Pengaturan"));
 const Placeholder = lazy(() => import("./pages/Placeholder"));
 
@@ -56,9 +57,6 @@ const MENU: MenuItem[] = [
     label: "Absensi",
     grup: "Operasional",
     roles: SEMUA_PERAN,
-    keterangan:
-      "Kehadiran siswa dan ustadz, rekap bulanan, export Excel, dan cetak daftar hadir.",
-    tahap: "Tahap 3 · Operasional",
   },
   {
     key: "non_muqim",
@@ -614,6 +612,12 @@ export default function App() {
               <Ustadz pengaturan={status.pengaturan} saklar={status.saklar} />
             ) : menuAktif === "master" && user.role !== "ustadz" ? (
               <Master />
+            ) : menuAktif === "absensi" ? (
+              <Absensi
+                user={user}
+                pengaturan={status.pengaturan}
+                saklar={status.saklar}
+              />
             ) : menuAktif === "non_muqim" ? (
               <NonMuqim
                 user={user}

@@ -6,7 +6,7 @@ Stack: React + Vite + Tailwind CSS + TypeScript, Hono di Cloudflare Workers, dat
 
 Tahap fondasi (selesai dan sudah live): setup admin pertama, login, peran Admin/Pengelola/Ustadz, dashboard hitungan data, Pengaturan profil aplikasi, saklar aktif/nonaktif menu dan fitur, serta manajemen pengguna.
 
-**Tahap 2 — data master + import Excel** (isi repo saat ini): menu Kelas/Kelompok & Mapel (CRUD + aktif/nonaktif, tombol **Anggota** untuk mencentang siswa masuk/keluar/pindah kelas sekaligus), Data Siswa dan Data Ustadz/Guru (pencarian, saringan, pagination dari server, tambah/ubah/hapus), unduh template import Excel dengan lembar Petunjuk, import dengan pratinjau (baris baru/diperbarui/bermasalah ditandai sebelum disimpan; siswa diperbarui berdasarkan NIS/NISN), export Excel, dan cetak daftar. Saklar fitur import/export/cetak di Pengaturan dihormati tampilan dan backend. Akun Ustadz hanya dapat melihat Data Siswa. Menu Jadwal, Absensi, Nilai, dan Persuratan masih halaman penanda untuk tahap berikutnya.
+**Tahap 2 — data master + import Excel** (isi repo saat ini): menu Kelas/Kelompok & Mapel (CRUD + aktif/nonaktif, tombol **Anggota** untuk mencentang siswa masuk/keluar/pindah kelas sekaligus), Data Siswa dan Data Ustadz/Guru (pencarian, saringan, pagination dari server, tambah/ubah/hapus), unduh template import Excel dengan lembar Petunjuk, import dengan pratinjau (baris baru/diperbarui/bermasalah ditandai sebelum disimpan; siswa diperbarui berdasarkan NIS/NISN), export Excel, dan cetak daftar. Saklar fitur import/export/cetak di Pengaturan dihormati tampilan dan backend. Akun Ustadz hanya dapat melihat Data Siswa. Menu Jadwal, Nilai, dan Persuratan masih halaman penanda untuk tahap berikutnya.
 
 Tahap 2 **tidak memerlukan SQL baru**: semua tabelnya sudah dibuat migrasi `0001_fondasi.sql`. Cukup deploy kode terbaru. Urutan pengisian yang disarankan: buat Kelas/Kelompok dan Mapel/Program dulu di menu Master, baru import siswa dan ustadz agar kolom kelas/mapel di Excel cocok.
 
@@ -15,6 +15,8 @@ Tahap 2 **tidak memerlukan SQL baru**: semua tabelnya sudah dibuat migrasi `0001
 Untuk tahap absensi/jadwal berikutnya, daftar siswa efektif satu kelas pada satu hari/tanggal diambil dari `GET /api/kelas/:id/efektif?tanggal=YYYY-MM-DD` (atau `?hari=1..7`, 1 = Senin; tanpa parameter berarti hari ini waktu Asia/Jakarta). Responsnya berisi siswa aktif anggota utama yang hari itu tidak cabang keluar (`sumber: "utama"`) ditambah siswa cabang masuk (`sumber: "cabang"`, lengkap dengan kelas utamanya), beserta `total`, `total_utama`, dan `total_cabang`.
 
 **Menu Siswa Non Muqim** (absensi kehadiran khusus siswa non muqim): tombol **Atur Siswa Non Muqim** untuk mencentang daftarnya (admin/pengelola), absensi harian Hadir/Sakit/Izin/Alpa dengan tombol Hadir semua dan keterangan (ustadz boleh mengisi), serta rekap bulanan H/S/I/A + persentase hadir yang bisa diekspor Excel dan dicetak. Menu ini punya saklar sendiri di Pengaturan. Menu ini **memerlukan SQL baru satu kali**: jalankan isi `migrations/0002_non_muqim.sql` di D1 Console **sebelum** deploy kode menu ini. Sebelum SQL itu dijalankan, menu menampilkan pesan untuk menjalankan SQL 0002 dan dashboard menampilkan tanda strip pada hitungan non muqim; menu lain tetap berjalan.
+
+**Menu Absensi (Pagi, Sore, Malam)**: tiga sub menu **Absen Pagi**, **Absen Sore**, dan **Absen Malam**, masing-masing per tanggal dan per kelas. Daftar siswa adalah siswa aktif **efektif** kelas itu pada hari tanggal tersebut (anggota utama yang tidak cabang keluar ditambah siswa cabang masuk, berlabel Cabang), diisi Hadir/Sakit/Izin/Alpa + keterangan dengan tombol Hadir semua yang tidak menimpa pilihan manual/tersimpan. Ketiga sesi tersimpan terpisah per siswa+tanggal+sesi. Kelas yang dicatat adalah **kelas efektif saat absen**, sehingga rekap bulanan per kelas+sesi (H/S/I/A + persentase hadir, export Excel, cetak kop) tetap stabil walau pengaturan cabang berubah sesudahnya; menyimpan ulang status yang sama dari kelas efektif lain memindahkan catatannya ke kelas terakhir. Dashboard menampilkan ringkasan hari ini per sesi (kelas yang sudah diabsen dari total kelas aktif, jumlah H/S/I/A). Saklar menu Absensi dan saklar tiap sesi (Pagi/Sore/Malam) ada di Pengaturan; sesi yang dimatikan hilang dari menu dan ditolak backend, datanya tetap tersimpan. Admin, pengelola, dan ustadz boleh mengisi dan melihat rekap. Menu ini **memerlukan SQL baru satu kali**: jalankan isi `migrations/0004_absensi.sql` di D1 Console **sebelum** deploy kode menu ini. Sebelum SQL itu dijalankan, menu Absensi menampilkan pesan untuk menjalankan SQL 0004, ringkasan dashboard menampilkan tanda strip, dan menu lain tetap berjalan. Import Excel siswa tidak menyentuh data absensi.
 
 ## Cara pasang
 
@@ -97,6 +99,7 @@ Setelah masuk, periksa menu **Pengaturan**: sesuaikan nama aplikasi, nama madras
 - **Pesan database belum siap:** migrasi `migrations/0001_fondasi.sql` belum dijalankan di D1 Console, atau `database_id` di `wrangler.jsonc` belum diganti.
 - **Menu Siswa Non Muqim meminta SQL 0002:** jalankan isi `migrations/0002_non_muqim.sql` sekali di D1 Console (SQL polos tanpa komentar), lalu muat ulang halaman. Bila muncul error kolom sudah ada, SQL itu sudah pernah dijalankan.
 - **Tab Hari tertentu meminta SQL 0003:** jalankan isi `migrations/0003_kelas_cabang.sql` sekali di D1 Console (SQL polos tanpa komentar), lalu muat ulang halaman.
+- **Menu Absensi meminta SQL 0004:** jalankan isi `migrations/0004_absensi.sql` sekali di D1 Console (SQL polos tanpa komentar), lalu muat ulang halaman.
 - **Pesan JWT_SECRET belum diisi:** tambahkan `JWT_SECRET` sebagai **Secret** di Settings Worker, lalu deploy ulang.
 - **Menu tidak terlihat:** menu sedang dimatikan dari Pengaturan, atau peran akun memang tidak berhak membuka menu itu. Pengaturan hanya untuk Admin.
 - **Build gagal karena file tidak ditemukan:** periksa struktur folder di GitHub. File `src/worker/index.ts`, `src/App.tsx`, dan `index.html` harus berada persis di tempatnya.
@@ -114,7 +117,8 @@ administrasi-unggulan-sore/
 ├── migrations/
 │   ├── 0001_fondasi.sql
 │   ├── 0002_non_muqim.sql
-│   └── 0003_kelas_cabang.sql
+│   ├── 0003_kelas_cabang.sql
+│   └── 0004_absensi.sql
 └── src/
     ├── main.tsx
     ├── App.tsx

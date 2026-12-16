@@ -23,9 +23,20 @@ export type MenuKey =
 
 export type FiturKey = "import_excel" | "export_excel" | "cetak";
 
+export type SesiAbsensi = "pagi" | "sore" | "malam";
+
+export const SESI_ABSENSI: SesiAbsensi[] = ["pagi", "sore", "malam"];
+
+export const SESI_LABEL: Record<SesiAbsensi, string> = {
+  pagi: "Pagi",
+  sore: "Sore",
+  malam: "Malam",
+};
+
 export type Saklar = {
   menu: Record<MenuKey, boolean>;
   fitur: Record<FiturKey, boolean>;
+  sesi_absensi: Record<SesiAbsensi, boolean>;
 };
 
 export type PengaturanPublik = {
@@ -160,6 +171,48 @@ export type BarisAbsensiNonMuqim = {
   kelas_nama: string | null;
   status: StatusAbsensi | null;
   keterangan: string | null;
+};
+
+export type BarisAbsensi = {
+  siswa_id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_utama_id: number | null;
+  kelas_utama_nama: string | null;
+  sumber: "utama" | "cabang";
+  status: StatusAbsensi | null;
+  keterangan: string | null;
+};
+
+export type RekapAbsensi = {
+  siswa_id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_utama_nama: string | null;
+  hadir: number;
+  sakit: number;
+  izin: number;
+  alpa: number;
+  total: number;
+  persen_hadir: number | null;
+};
+
+export type RingkasanSesiHariIni = {
+  kelas_sudah: number;
+  hadir: number;
+  sakit: number;
+  izin: number;
+  alpa: number;
+};
+
+export type AbsensiHariIni = {
+  tanggal: string;
+  total_kelas: number;
+  sesi: Record<SesiAbsensi, RingkasanSesiHariIni>;
 };
 
 export type RekapNonMuqim = {

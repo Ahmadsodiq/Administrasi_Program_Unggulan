@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { api, ROLE_LABEL } from "../lib/api";
+import { api, ROLE_LABEL, SESI_ABSENSI, SESI_LABEL } from "../lib/api";
 import type {
   FiturKey,
   MenuKey,
@@ -371,6 +371,30 @@ export default function Pengaturan({
                     setSaklar({
                       ...saklar,
                       fitur: { ...saklar.fitur, [key]: aktif },
+                    })
+                  }
+                />
+              ))}
+            </div>
+          </div>
+          <div>
+            <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-gray-500">
+              Sesi absensi
+            </h3>
+            <p className="mb-2 text-xs leading-5 text-gray-500">
+              Sesi yang dimatikan hilang dari menu Absensi dan tidak dapat diisi.
+              Data absensi sesi itu yang sudah tercatat tetap tersimpan.
+            </p>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {SESI_ABSENSI.map((key) => (
+                <SaklarToggle
+                  key={key}
+                  label={`Absen ${SESI_LABEL[key]}`}
+                  aktif={saklar.sesi_absensi[key]}
+                  onChange={(aktif) =>
+                    setSaklar({
+                      ...saklar,
+                      sesi_absensi: { ...saklar.sesi_absensi, [key]: aktif },
                     })
                   }
                 />

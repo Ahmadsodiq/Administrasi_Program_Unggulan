@@ -48,11 +48,20 @@ const MENU_KEYS = [
 ] as const;
 
 const FITUR_KEYS = ["import_excel", "export_excel", "cetak"] as const;
+const SESI_KEYS = ["pagi", "sore", "malam"] as const;
 
 type MenuKey = (typeof MENU_KEYS)[number];
 type FiturKey = (typeof FITUR_KEYS)[number];
+type SesiAbsensi = (typeof SESI_KEYS)[number];
 type SaklarMenu = Record<MenuKey, boolean>;
 type SaklarFitur = Record<FiturKey, boolean>;
+type SaklarSesi = Record<SesiAbsensi, boolean>;
+
+const SESI_LABEL: Record<SesiAbsensi, string> = {
+  pagi: "Pagi",
+  sore: "Sore",
+  malam: "Malam",
+};
 
 const DEFAULT_PENGATURAN: Record<string, string> = {
   nama_aplikasi: "Administrasi Unggulan Sore",
@@ -78,6 +87,12 @@ const DEFAULT_SAKLAR_FITUR: SaklarFitur = {
   import_excel: true,
   export_excel: true,
   cetak: true,
+};
+
+const DEFAULT_SAKLAR_SESI: SaklarSesi = {
+  pagi: true,
+  sore: true,
+  malam: true,
 };
 
 const COOKIE_NAME = "sesi_unggulan_sore";
@@ -309,6 +324,28 @@ function parseSaklarFitur(raw: string | undefined): SaklarFitur {
   return saklar;
 }
 
+function parseSaklarSesi(raw: string | undefined): SaklarSesi {
+  const saklar = { ...DEFAULT_SAKLAR_SESI };
+  if (!raw) return saklar;
+  try {
+    const parsed = JSON.parse(raw) as Partial<Record<SesiAbsensi, unknown>>;
+    for (const key of SESI_KEYS) {
+      if (typeof parsed[key] === "boolean") saklar[key] = parsed[key];
+    }
+  } catch {
+    return saklar;
+  }
+  return saklar;
+}
+
+function saklarPublik(pengaturan: Record<string, string>) {
+  return {
+    menu: parseSaklarMenu(pengaturan.saklar_menu),
+    fitur: parseSaklarFitur(pengaturan.saklar_fitur),
+    sesi_absensi: parseSaklarSesi(pengaturan.saklar_sesi_absensi),
+  };
+}
+
 async function upsertPengaturan(db: D1Database, kunci: string, nilai: string) {
   await db
     .prepare(
@@ -429,10 +466,7 @@ app.get("/api/status", async (c) => {
       tahun_ajaran: pengaturan.tahun_ajaran,
       semester: pengaturan.semester,
     },
-    saklar: {
-      menu: parseSaklarMenu(pengaturan.saklar_menu),
-      fitur: parseSaklarFitur(pengaturan.saklar_fitur),
-    },
+    saklar: saklarPublik(pengaturan),
   });
 });
 
@@ -535,6 +569,14 @@ app.get("/api/dashboard", requireAuth, async (c) => {
   } catch {
     nonMuqim = null;
   }
+  // Ringkasan absensi hari ini baru ada setelah SQL 0004; sebelum itu null
+  // dan dashboard tetap jalan.
+  let absensiHariIni: Awaited<ReturnType<typeof ringkasanAbsensiHariIni>> = null;
+  try {
+    absensiHariIni = await ringkasanAbsensiHariIni(db, kelas?.jumlah ?? 0);
+  } catch {
+    absensiHariIni = null;
+  }
   return c.json({
     ok: true,
     hitungan: {
@@ -544,6 +586,7 @@ app.get("/api/dashboard", requireAuth, async (c) => {
       mapel: mapel?.jumlah ?? 0,
       pengguna: pengguna?.jumlah ?? 0,
       non_muqim: nonMuqim,
+      absensi_hari_ini: absensiHariIni,
     },
   });
 });
@@ -558,10 +601,7 @@ app.get("/api/pengaturan", requireAuth, requireRole("admin"), async (c) => {
       tahun_ajaran: pengaturan.tahun_ajaran,
       semester: pengaturan.semester,
     },
-    saklar: {
-      menu: parseSaklarMenu(pengaturan.saklar_menu),
-      fitur: parseSaklarFitur(pengaturan.saklar_fitur),
-    },
+    saklar: saklarPublik(pengaturan),
   });
 });
 
@@ -590,10 +630,7 @@ app.get("/api/saklar", requireAuth, requireRole("admin"), async (c) => {
   const pengaturan = await readPengaturan(c.env.DB);
   return c.json({
     ok: true,
-    saklar: {
-      menu: parseSaklarMenu(pengaturan.saklar_menu),
-      fitur: parseSaklarFitur(pengaturan.saklar_fitur),
-    },
+    saklar: saklarPublik(pengaturan),
   });
 });
 
@@ -620,11 +657,32 @@ app.put("/api/saklar", requireAuth, requireRole("admin"), async (c) => {
   }
   menu.dashboard = true;
   menu.pengaturan = true;
+  // Saklar sesi absensi: klien lama yang belum mengirimnya tidak mengubah
+  // nilai tersimpan; data lama tanpa kunci sesi dianggap semua aktif.
+  const pengaturanLama = await readPengaturan(c.env.DB);
+  const sesi = parseSaklarSesi(pengaturanLama.saklar_sesi_absensi);
+  const sesiInput = body?.sesi_absensi;
+  if (sesiInput !== undefined) {
+    if (!sesiInput || typeof sesiInput !== "object" || Array.isArray(sesiInput)) {
+      return c.json({ ok: false, message: "Data saklar sesi absensi tidak valid." }, 400);
+    }
+    for (const key of SESI_KEYS) {
+      if (sesiInput[key] === undefined) continue;
+      if (typeof sesiInput[key] !== "boolean") {
+        return c.json(
+          { ok: false, message: `Saklar sesi absensi ${key} tidak valid.` },
+          400,
+        );
+      }
+      sesi[key] = sesiInput[key];
+    }
+  }
   await upsertPengaturan(c.env.DB, "saklar_menu", JSON.stringify(menu));
   await upsertPengaturan(c.env.DB, "saklar_fitur", JSON.stringify(fitur));
+  await upsertPengaturan(c.env.DB, "saklar_sesi_absensi", JSON.stringify(sesi));
   return c.json({
     ok: true,
-    saklar: { menu, fitur },
+    saklar: { menu, fitur, sesi_absensi: sesi },
     message: "Saklar menu dan fitur tersimpan.",
   });
 });
@@ -854,6 +912,67 @@ function hariIniJakarta(): number {
     Sun: 7,
   };
   return peta[nama] ?? 1;
+}
+
+function tanggalHariIniJakarta(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+const PESAN_SQL_0004 =
+  "Menu Absensi belum siap. Jalankan dulu isi file migrations/0004_absensi.sql sekali di D1 Console, lalu muat ulang halaman ini.";
+
+async function absensiSiap(db: D1Database): Promise<boolean> {
+  const tabel = await db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'absensi'",
+    )
+    .first<{ name: string }>();
+  return Boolean(tabel);
+}
+
+async function ringkasanAbsensiHariIni(db: D1Database, totalKelas: number) {
+  if (!(await absensiSiap(db))) return null;
+  const tanggal = tanggalHariIniJakarta();
+  const result = await db
+    .prepare(
+      `SELECT sesi, COUNT(DISTINCT kelas_id) AS kelas_sudah,
+              SUM(CASE WHEN status = 'H' THEN 1 ELSE 0 END) AS hadir,
+              SUM(CASE WHEN status = 'S' THEN 1 ELSE 0 END) AS sakit,
+              SUM(CASE WHEN status = 'I' THEN 1 ELSE 0 END) AS izin,
+              SUM(CASE WHEN status = 'A' THEN 1 ELSE 0 END) AS alpa
+       FROM absensi WHERE tanggal = ? GROUP BY sesi`,
+    )
+    .bind(tanggal)
+    .all<{
+      sesi: SesiAbsensi;
+      kelas_sudah: number;
+      hadir: number;
+      sakit: number;
+      izin: number;
+      alpa: number;
+    }>();
+  const sesi = {
+    pagi: { kelas_sudah: 0, hadir: 0, sakit: 0, izin: 0, alpa: 0 },
+    sore: { kelas_sudah: 0, hadir: 0, sakit: 0, izin: 0, alpa: 0 },
+    malam: { kelas_sudah: 0, hadir: 0, sakit: 0, izin: 0, alpa: 0 },
+  };
+  for (const row of result.results ?? []) {
+    if (row.sesi in sesi) {
+      sesi[row.sesi] = {
+        kelas_sudah: row.kelas_sudah,
+        hadir: row.hadir,
+        sakit: row.sakit,
+        izin: row.izin,
+        alpa: row.alpa,
+      };
+    }
+  }
+  return { tanggal, total_kelas: totalKelas, sesi };
 }
 
 type CabangRow = {
@@ -1132,6 +1251,11 @@ app.delete("/api/kelas/:id", requireAuth, requireRole(...PERAN_TULIS), async (c)
   if (await cabangSiap(c.env.DB)) {
     pernyataan.push(
       c.env.DB.prepare("DELETE FROM siswa_kelas_hari WHERE kelas_id = ?").bind(id),
+    );
+  }
+  if (await absensiSiap(c.env.DB)) {
+    pernyataan.push(
+      c.env.DB.prepare("DELETE FROM absensi WHERE kelas_id = ?").bind(id),
     );
   }
   pernyataan.push(c.env.DB.prepare("DELETE FROM kelas WHERE id = ?").bind(id));
@@ -2148,6 +2272,11 @@ app.delete("/api/siswa/:id", requireAuth, requireRole(...PERAN_TULIS), async (c)
       c.env.DB.prepare("DELETE FROM siswa_kelas_hari WHERE siswa_id = ?").bind(id),
     );
   }
+  if (await absensiSiap(c.env.DB)) {
+    pernyataan.push(
+      c.env.DB.prepare("DELETE FROM absensi WHERE siswa_id = ?").bind(id),
+    );
+  }
   pernyataan.push(c.env.DB.prepare("DELETE FROM siswa WHERE id = ?").bind(id));
   await c.env.DB.batch(pernyataan);
   return c.json({ ok: true, message: `Data siswa "${ada.nama}" dihapus.` });
@@ -2745,6 +2874,384 @@ app.post(
       message: `Import selesai: ${ditambah} ustadz ditambah, ${diperbarui} diperbarui, ${gagal.length} gagal.`,
     });
   },
+);
+
+// ===== Absensi 3 sesi: Pagi, Sore, Malam (migrasi 0004) =====
+// Daftar siswa adalah siswa aktif efektif kelas itu pada hari tanggal
+// tersebut: anggota utama yang tidak cabang keluar + siswa cabang masuk.
+// kelas_id yang dicatat adalah kelas efektif saat absen, sehingga rekap per
+// kelas tetap stabil walau pengaturan cabang berubah sesudahnya. Bila status
+// yang sama disimpan ulang dari kelas efektif lain (cabang berubah), baris
+// yang sama diperbarui dan kelas_id-nya mengikuti kelas efektif terakhir.
+
+const MAKS_ABSENSI = 1000;
+
+const requireMenuAbsensi = requireMenu("absensi", "Absensi");
+
+function requireAbsensiSiap() {
+  return async (c: Context<{ Bindings: Env; Variables: Variables }>, next: Next) => {
+    if (!(await absensiSiap(c.env.DB))) {
+      return c.json({ ok: false, kode: "sql_0004_belum", message: PESAN_SQL_0004 }, 503);
+    }
+    if (!(await cabangSiap(c.env.DB))) {
+      return c.json({ ok: false, kode: "sql_0003_belum", message: PESAN_SQL_0003 }, 503);
+    }
+    await next();
+  };
+}
+
+function sesiDariNilai(value: unknown): SesiAbsensi | null {
+  const sesi = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return (SESI_KEYS as readonly string[]).includes(sesi)
+    ? (sesi as SesiAbsensi)
+    : null;
+}
+
+async function periksaSesiAktif(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+  sesi: SesiAbsensi,
+) {
+  const pengaturan = await readPengaturan(c.env.DB);
+  if (!parseSaklarSesi(pengaturan.saklar_sesi_absensi)[sesi]) {
+    return c.json(
+      {
+        ok: false,
+        message: `Absen ${SESI_LABEL[sesi]} sedang dinonaktifkan di Pengaturan. Hubungi admin untuk mengaktifkannya.`,
+      },
+      403,
+    );
+  }
+  return null;
+}
+
+type BarisAbsensiKelasRow = {
+  siswa_id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_utama_id: number | null;
+  kelas_utama_nama: string | null;
+  status: string | null;
+  keterangan: string | null;
+};
+
+const PILIH_EFEKTIF = `
+  FROM siswa s
+  LEFT JOIN kelas ku ON ku.id = s.kelas_id
+  LEFT JOIN siswa_kelas_hari h ON h.siswa_id = s.id AND h.hari = ?
+  WHERE s.aktif = 1 AND (
+    (s.kelas_id = ? AND (h.kelas_id IS NULL OR h.kelas_id = ?))
+    OR (h.kelas_id = ? AND (s.kelas_id IS NULL OR s.kelas_id <> ?))
+  )`;
+
+app.get(
+  "/api/absensi",
+  requireAuth,
+  requireMenuAbsensi,
+  requireAbsensiSiap(),
+  async (c) => {
+    const sesi = sesiDariNilai(c.req.query("sesi"));
+    if (!sesi) {
+      return c.json(
+        { ok: false, message: "Sesi tidak valid. Gunakan pagi, sore, atau malam." },
+        400,
+      );
+    }
+    const sesiMati = await periksaSesiAktif(c, sesi);
+    if (sesiMati) return sesiMati;
+    const tanggal = (c.req.query("tanggal") ?? "").trim();
+    if (!tanggal || !tanggalValid(tanggal)) {
+      return c.json(
+        { ok: false, message: "Tanggal harus berformat YYYY-MM-DD, contoh 2026-12-17." },
+        400,
+      );
+    }
+    const kelasId = Number(c.req.query("kelas_id"));
+    const kelas = await ambilKelasAtau404(c, kelasId);
+    if (!kelas) {
+      return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+    }
+    const hari = hariDariTanggal(tanggal);
+    const result = await c.env.DB.prepare(
+      `SELECT s.id AS siswa_id, s.nis, s.nisn, s.nama, s.jenis_kelamin,
+              s.kelas_id AS kelas_utama_id, ku.nama AS kelas_utama_nama,
+              a.status, a.keterangan
+       ${PILIH_EFEKTIF.replace(
+         "FROM siswa s",
+         `FROM siswa s
+          LEFT JOIN absensi a
+            ON a.siswa_id = s.id AND a.tanggal = ? AND a.sesi = ?`,
+       )}
+       ORDER BY s.nama COLLATE NOCASE
+       LIMIT ?`,
+    )
+      .bind(tanggal, sesi, hari, kelasId, kelasId, kelasId, kelasId, MAKS_ABSENSI)
+      .all<BarisAbsensiKelasRow>();
+    const baris = (result.results ?? []).map((row) => ({
+      ...row,
+      sumber: row.kelas_utama_id === kelasId ? "utama" : "cabang",
+    }));
+    const ringkasan = { hadir: 0, sakit: 0, izin: 0, alpa: 0, belum: 0 };
+    for (const row of baris) {
+      if (row.status === "H") ringkasan.hadir += 1;
+      else if (row.status === "S") ringkasan.sakit += 1;
+      else if (row.status === "I") ringkasan.izin += 1;
+      else if (row.status === "A") ringkasan.alpa += 1;
+      else ringkasan.belum += 1;
+    }
+    return c.json({
+      ok: true,
+      sesi,
+      sesi_label: SESI_LABEL[sesi],
+      tanggal,
+      hari,
+      nama_hari: NAMA_HARI[hari - 1],
+      kelas: { id: kelas.id, nama: kelas.nama, aktif: kelas.aktif === 1 },
+      baris,
+      ringkasan,
+      total: baris.length,
+      total_cabang: baris.filter((b) => b.sumber === "cabang").length,
+    });
+  },
+);
+
+app.put(
+  "/api/absensi",
+  requireAuth,
+  requireMenuAbsensi,
+  requireAbsensiSiap(),
+  async (c) => {
+    const body = await readJson(c);
+    const sesi = sesiDariNilai(body?.sesi);
+    if (!sesi) {
+      return c.json(
+        { ok: false, message: "Sesi tidak valid. Gunakan pagi, sore, atau malam." },
+        400,
+      );
+    }
+    const sesiMati = await periksaSesiAktif(c, sesi);
+    if (sesiMati) return sesiMati;
+    const tanggal = typeof body?.tanggal === "string" ? body.tanggal.trim() : "";
+    if (!tanggal || !tanggalValid(tanggal)) {
+      return c.json(
+        { ok: false, message: "Tanggal harus berformat YYYY-MM-DD, contoh 2026-12-17." },
+        400,
+      );
+    }
+    const kelasId = Number(body?.kelas_id);
+    const kelas = await ambilKelasAtau404(c, kelasId);
+    if (!kelas) {
+      return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+    }
+    const mentah = body?.baris;
+    if (!Array.isArray(mentah) || mentah.length === 0) {
+      return c.json(
+        { ok: false, message: "Belum ada baris absensi yang dipilih untuk disimpan." },
+        400,
+      );
+    }
+    if (mentah.length > MAKS_ABSENSI) {
+      return c.json(
+        {
+          ok: false,
+          message: `Terlalu banyak baris absensi. Maksimal ${MAKS_ABSENSI} baris sekali simpan.`,
+        },
+        400,
+      );
+    }
+    type Isian = { siswa_id: number; status: string; keterangan: string | null };
+    const isian: Isian[] = [];
+    const terlihat = new Set<number>();
+    for (const item of mentah) {
+      const siswaId = Number((item as JsonBody)?.siswa_id);
+      const status =
+        typeof (item as JsonBody)?.status === "string"
+          ? ((item as JsonBody).status as string).trim().toUpperCase()
+          : "";
+      if (!Number.isInteger(siswaId) || siswaId < 1) {
+        return c.json({ ok: false, message: "Ada ID siswa yang tidak valid." }, 400);
+      }
+      if (!["H", "S", "I", "A"].includes(status)) {
+        return c.json(
+          { ok: false, message: "Status absensi harus H, S, I, atau A." },
+          400,
+        );
+      }
+      if (terlihat.has(siswaId)) {
+        return c.json(
+          { ok: false, message: "Ada siswa yang muncul dua kali dalam absensi." },
+          400,
+        );
+      }
+      terlihat.add(siswaId);
+      isian.push({
+        siswa_id: siswaId,
+        status,
+        keterangan: teksOpsional((item as JsonBody)?.keterangan, 200),
+      });
+    }
+    // Satu query preload: siswa yang benar efektif di kelas ini pada hari
+    // tanggal tersebut. Siswa cabang keluar hari itu tidak termasuk.
+    const hari = hariDariTanggal(tanggal);
+    const efektif = await c.env.DB.prepare(
+      `SELECT s.id ${PILIH_EFEKTIF}`,
+    )
+      .bind(hari, kelasId, kelasId, kelasId, kelasId)
+      .all<{ id: number }>();
+    const efektifIds = new Set((efektif.results ?? []).map((row) => row.id));
+    const tidakEfektif = isian.filter((item) => !efektifIds.has(item.siswa_id));
+    if (tidakEfektif.length > 0) {
+      return c.json(
+        {
+          ok: false,
+          message: `Ada ${tidakEfektif.length} siswa yang hari ${NAMA_HARI[hari - 1]} tidak efektif di kelas "${kelas.nama}" (mungkin cabang ke kelas lain atau nonaktif). Muat ulang halaman lalu coba lagi.`,
+        },
+        400,
+      );
+    }
+    const pernyataan = isian.map((item) =>
+      c.env.DB.prepare(
+        `INSERT INTO absensi (siswa_id, kelas_id, tanggal, sesi, status, keterangan)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(siswa_id, tanggal, sesi) DO UPDATE SET
+           kelas_id = excluded.kelas_id,
+           status = excluded.status,
+           keterangan = excluded.keterangan,
+           updated_at = datetime('now')`,
+      ).bind(item.siswa_id, kelasId, tanggal, sesi, item.status, item.keterangan),
+    );
+    for (let i = 0; i < pernyataan.length; i += 100) {
+      await c.env.DB.batch(pernyataan.slice(i, i + 100));
+    }
+    const ringkasan = { hadir: 0, sakit: 0, izin: 0, alpa: 0 };
+    for (const item of isian) {
+      if (item.status === "H") ringkasan.hadir += 1;
+      else if (item.status === "S") ringkasan.sakit += 1;
+      else if (item.status === "I") ringkasan.izin += 1;
+      else ringkasan.alpa += 1;
+    }
+    return c.json({
+      ok: true,
+      sesi,
+      tanggal,
+      kelas: { id: kelas.id, nama: kelas.nama },
+      tersimpan: isian.length,
+      ringkasan,
+      message: `Absen ${SESI_LABEL[sesi]} kelas "${kelas.nama}" ${tanggal} disimpan: ${ringkasan.hadir} hadir, ${ringkasan.sakit} sakit, ${ringkasan.izin} izin, ${ringkasan.alpa} alpa.`,
+    });
+  },
+);
+
+type RekapAbsensiRow = {
+  siswa_id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_utama_nama: string | null;
+  hadir: number;
+  sakit: number;
+  izin: number;
+  alpa: number;
+  total: number;
+};
+
+async function balasRekapAbsensi(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+) {
+  const sesi = sesiDariNilai(c.req.query("sesi"));
+  if (!sesi) {
+    return c.json(
+      { ok: false, message: "Sesi tidak valid. Gunakan pagi, sore, atau malam." },
+      400,
+    );
+  }
+  const sesiMati = await periksaSesiAktif(c, sesi);
+  if (sesiMati) return sesiMati;
+  const bulan = (c.req.query("bulan") ?? "").trim();
+  if (!bulanValid(bulan)) {
+    return c.json(
+      { ok: false, message: "Bulan harus berformat YYYY-MM, contoh 2026-12." },
+      400,
+    );
+  }
+  const kelasId = Number(c.req.query("kelas_id"));
+  const kelas = await ambilKelasAtau404(c, kelasId);
+  if (!kelas) {
+    return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+  }
+  // Roster rekap: siswa aktif anggota utama kelas ini, siswa yang cabang ke
+  // kelas ini pada hari apa pun, dan siswa yang punya catatan di kelas ini
+  // pada bulan+sesi tersebut. Hitungan hanya dari catatan kelas_id ini,
+  // sehingga stabil walau cabang berubah sesudah absen dicatat.
+  const result = await c.env.DB.prepare(
+    `SELECT s.id AS siswa_id, s.nis, s.nisn, s.nama, s.jenis_kelamin,
+            ku.nama AS kelas_utama_nama,
+            SUM(CASE WHEN a.status = 'H' THEN 1 ELSE 0 END) AS hadir,
+            SUM(CASE WHEN a.status = 'S' THEN 1 ELSE 0 END) AS sakit,
+            SUM(CASE WHEN a.status = 'I' THEN 1 ELSE 0 END) AS izin,
+            SUM(CASE WHEN a.status = 'A' THEN 1 ELSE 0 END) AS alpa,
+            COUNT(a.id) AS total
+     FROM siswa s
+     LEFT JOIN kelas ku ON ku.id = s.kelas_id
+     LEFT JOIN absensi a
+       ON a.siswa_id = s.id AND a.kelas_id = ? AND a.sesi = ?
+          AND substr(a.tanggal, 1, 7) = ?
+     WHERE s.aktif = 1 AND (
+       s.kelas_id = ?
+       OR EXISTS (SELECT 1 FROM siswa_kelas_hari h
+                  WHERE h.siswa_id = s.id AND h.kelas_id = ?)
+       OR EXISTS (SELECT 1 FROM absensi a2
+                  WHERE a2.siswa_id = s.id AND a2.kelas_id = ?
+                    AND a2.sesi = ? AND substr(a2.tanggal, 1, 7) = ?)
+     )
+     GROUP BY s.id
+     ORDER BY s.nama COLLATE NOCASE
+     LIMIT ?`,
+  )
+    .bind(kelasId, sesi, bulan, kelasId, kelasId, kelasId, sesi, bulan, MAKS_ABSENSI)
+    .all<RekapAbsensiRow>();
+  const rekap = (result.results ?? []).map((row) => ({
+    ...row,
+    persen_hadir:
+      row.total > 0 ? Math.round((row.hadir / row.total) * 1000) / 10 : null,
+  }));
+  return c.json({
+    ok: true,
+    sesi,
+    sesi_label: SESI_LABEL[sesi],
+    bulan,
+    kelas: { id: kelas.id, nama: kelas.nama, aktif: kelas.aktif === 1 },
+    rekap,
+    total: rekap.length,
+  });
+}
+
+app.get(
+  "/api/absensi/rekap",
+  requireAuth,
+  requireMenuAbsensi,
+  requireAbsensiSiap(),
+  balasRekapAbsensi,
+);
+
+app.get(
+  "/api/absensi/rekap/export-data",
+  requireAuth,
+  requireMenuAbsensi,
+  requireAbsensiSiap(),
+  requireFitur("export_excel", "export Excel"),
+  balasRekapAbsensi,
+);
+
+app.get(
+  "/api/absensi/rekap/cetak-data",
+  requireAuth,
+  requireMenuAbsensi,
+  requireAbsensiSiap(),
+  requireFitur("cetak", "cetak"),
+  balasRekapAbsensi,
 );
 
 // ===== Siswa Non Muqim: daftar centang + absensi kehadiran =====

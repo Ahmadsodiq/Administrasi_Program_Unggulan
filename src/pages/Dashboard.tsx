@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
-import type { PengaturanPublik, Saklar, User } from "../lib/api";
+import { api, SESI_ABSENSI, SESI_LABEL } from "../lib/api";
+import type {
+  AbsensiHariIni,
+  PengaturanPublik,
+  Saklar,
+  User,
+} from "../lib/api";
 
 type Hitungan = {
   siswa: number;
@@ -9,6 +14,7 @@ type Hitungan = {
   mapel: number;
   pengguna: number;
   non_muqim: number | null;
+  absensi_hari_ini: AbsensiHariIni | null;
 };
 
 type Props = {
@@ -18,7 +24,7 @@ type Props = {
 };
 
 const KARTU: Array<{
-  kunci: Exclude<keyof Hitungan, "pengguna">;
+  kunci: Exclude<keyof Hitungan, "pengguna" | "absensi_hari_ini">;
   label: string;
   keterangan: string;
 }> = [
@@ -96,6 +102,53 @@ export default function Dashboard({ user, pengaturan, saklar }: Props) {
         ))}
       </section>
 
+      {saklar.menu.absensi ? (
+        <section className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
+          <div className="flex flex-wrap items-baseline gap-2">
+            <h3 className="font-semibold text-gray-900">Absensi hari ini</h3>
+            <span className="text-xs text-gray-500">
+              {hitungan?.absensi_hari_ini
+                ? hitungan.absensi_hari_ini.tanggal
+                : "—"}
+            </span>
+          </div>
+          {hitungan && hitungan.absensi_hari_ini === null ? (
+            <p className="mt-3 text-sm leading-6 text-gray-600">
+              Jalankan SQL 0004 dulu agar ringkasan absensi tampil.
+            </p>
+          ) : (
+            <div className="mt-3 grid gap-2 sm:grid-cols-3">
+              {SESI_ABSENSI.filter((sesi) => saklar.sesi_absensi[sesi]).map(
+                (sesi) => {
+                  const r = hitungan?.absensi_hari_ini?.sesi[sesi];
+                  const totalKelas = hitungan?.absensi_hari_ini?.total_kelas;
+                  return (
+                    <article
+                      key={sesi}
+                      className="rounded-xl border border-gray-100 bg-gray-50 px-3 py-2.5"
+                    >
+                      <p className="text-sm font-bold text-gray-900">
+                        Absen {SESI_LABEL[sesi]}
+                      </p>
+                      <p className="mt-1 text-xs leading-5 text-gray-600">
+                        {r
+                          ? `${r.kelas_sudah} dari ${totalKelas ?? "—"} kelas sudah diabsen`
+                          : "Memuat..."}
+                      </p>
+                      <p className="text-xs leading-5 text-gray-600">
+                        {r
+                          ? `Hadir ${r.hadir} · Sakit ${r.sakit} · Izin ${r.izin} · Alpa ${r.alpa}`
+                          : ""}
+                      </p>
+                    </article>
+                  );
+                },
+              )}
+            </div>
+          )}
+        </section>
+      ) : null}
+
       <section className="grid gap-3 md:grid-cols-2">
         <article className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
           <h3 className="font-semibold text-gray-900">Status aplikasi</h3>
@@ -109,8 +162,8 @@ export default function Dashboard({ user, pengaturan, saklar }: Props) {
         <article className="rounded-2xl border border-yellow-200 bg-yellow-50 p-5 shadow-sm">
           <h3 className="font-semibold text-gray-900">Tahap berikutnya</h3>
           <p className="mt-3 text-sm leading-6 text-gray-700">
-            Tahap berikutnya adalah Jadwal dan Absensi siswa serta ustadz, memakai
-            data master yang sudah diisi pada tahap ini.
+            Absensi Pagi, Sore, dan Malam sudah dapat diisi per kelas mengikuti
+            cabang hari itu. Tahap berikutnya adalah Jadwal.
           </p>
         </article>
       </section>
