@@ -240,6 +240,75 @@ export type RekapAbsensi = {
   persen_hadir: number | null;
 };
 
+export type RingkasanAbsensiSesi = {
+  hadir: number;
+  sakit: number;
+  izin: number;
+  alpa: number;
+  total: number;
+  persen_hadir: number | null;
+};
+
+export type RincianAbsensiSiswa = {
+  tanggal: string;
+  hari: number;
+  nama_hari: string;
+  sesi: SesiAbsensi;
+  sesi_label: string;
+  status: StatusAbsensi;
+  keterangan: string | null;
+  kelompok_id: number;
+  kelompok_nama: string | null;
+  cabang: boolean;
+};
+
+export type RekapSiswaAbsensi = {
+  ok: boolean;
+  bulan: string;
+  sesi_aktif: SesiAbsensi[];
+  siswa: {
+    id: number;
+    nis: string | null;
+    nisn: string | null;
+    nama: string;
+    jenis_kelamin: string | null;
+    aktif: boolean;
+    kelas_umum_id: number | null;
+    kelas_umum_nama: string | null;
+    kelompok_utama_id: number | null;
+    kelompok_utama_nama: string | null;
+    cabang: CabangSiswa[];
+  };
+  ringkasan: Partial<Record<SesiAbsensi, RingkasanAbsensiSesi>> & {
+    gabungan: RingkasanAbsensiSesi;
+  };
+  rincian: RincianAbsensiSiswa[];
+  total: number;
+};
+
+export type RekapKelasUmumBaris = {
+  siswa_id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  aktif: boolean;
+  kelompok_utama_id: number | null;
+  kelompok_utama_nama: string | null;
+  cabang: CabangSiswa[];
+  sesi: Partial<Record<SesiAbsensi, RingkasanAbsensiSesi>>;
+  gabungan: RingkasanAbsensiSesi;
+};
+
+export type RekapKelasUmumAbsensi = {
+  ok: boolean;
+  bulan: string;
+  sesi_aktif: SesiAbsensi[];
+  kelas_umum: { id: number; nama: string; aktif: boolean };
+  rekap: RekapKelasUmumBaris[];
+  total: number;
+};
+
 export type RingkasanSesiHariIni = {
   kelas_sudah: number;
   hadir: number;

@@ -334,6 +334,8 @@ export function cetakTabel({
   semester,
   kolom,
   baris,
+  info = [],
+  landscape = false,
 }: {
   judul: string;
   namaMadrasah: string;
@@ -341,6 +343,8 @@ export function cetakTabel({
   semester: string;
   kolom: string[];
   baris: string[][];
+  info?: string[];
+  landscape?: boolean;
 }) {
   const jendela = window.open("", "_blank");
   if (!jendela) {
@@ -353,6 +357,9 @@ export function cetakTabel({
         `<tr>${sel.map((nilai) => `<td>${escapeHtml(nilai)}</td>`).join("")}</tr>`,
     )
     .join("");
+  const infoHtml = info
+    .map((teks) => `<p class="info">${escapeHtml(teks)}</p>`)
+    .join("");
   jendela.document.write(`<!doctype html>
 <html lang="id"><head><meta charset="utf-8"><title>${escapeHtml(judul)}</title>
 <style>
@@ -360,14 +367,18 @@ export function cetakTabel({
   h1 { font-size: 17px; margin: 0; text-align: center; text-transform: uppercase; }
   h2 { font-size: 14px; margin: 4px 0 2px; text-align: center; }
   p { margin: 0 0 14px; text-align: center; font-size: 12px; color: #444; }
+  p.info { margin: 0 0 3px; text-align: left; color: #111; }
+  p.info:last-of-type { margin-bottom: 12px; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th, td { border: 1px solid #999; padding: 5px 7px; text-align: left; vertical-align: top; }
   th { background: #f0f0f0; }
+  ${landscape ? "@page { size: landscape; }" : ""}
   @media print { body { margin: 10mm; } }
 </style></head><body>
 <h1>${escapeHtml(namaMadrasah)}</h1>
 <h2>${escapeHtml(judul)}</h2>
 <p>Tahun Ajaran ${escapeHtml(tahunAjaran)} · Semester ${escapeHtml(semester)} · Total ${baris.length} data</p>
+${infoHtml}
 <table><thead><tr>${kepala}</tr></thead><tbody>${isi}</tbody></table>
 <script>window.onload = function () { window.print(); };</script>
 </body></html>`);

@@ -1,4 +1,13 @@
-import type { RekapAbsensi, RekapNonMuqim, Siswa, Ustadz } from "./api";
+import { SESI_LABEL } from "./api";
+import type {
+  RekapAbsensi,
+  RekapKelasUmumAbsensi,
+  RekapNonMuqim,
+  RekapSiswaAbsensi,
+  Siswa,
+  StatusAbsensi,
+  Ustadz,
+} from "./api";
 
 // Library Excel dimuat malas (dynamic import) agar bundle utama tetap ringan.
 async function muatXlsx() {
@@ -256,6 +265,166 @@ export async function exportRekapAbsensi(
   unduhBerkas(
     blob,
     `rekap-absen-${sesiLabel.toLowerCase()}-${namaKelas || "kelompok"}-${bulan}.xlsx`,
+  );
+}
+
+const LABEL_STATUS: Record<StatusAbsensi, string> = {
+  H: "Hadir",
+  S: "Sakit",
+  I: "Izin",
+  A: "Alpa",
+};
+
+function namaFileAman(teks: string): string {
+  return teks.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "") || "data";
+}
+
+export async function exportRekapSiswaAbsensi(
+  data: RekapSiswaAbsensi,
+  bulanLabel: string,
+) {
+  const XLSX = await muatXlsx();
+  const buku = XLSX.utils.book_new();
+  const { siswa } = data;
+  const ringkasanBaris: Array<Array<string | number>> = [
+    ["Rekap Absensi Per Siswa"],
+    ["Nama Siswa", siswa.nama],
+    ["NIS", siswa.nis ?? ""],
+    ["NISN", siswa.nisn ?? ""],
+    ["Kelas Umum", siswa.kelas_umum_nama ?? ""],
+    ["Kelompok/Mapel", siswa.kelompok_utama_nama ?? "Belum berkelompok"],
+    [
+      "Cabang Kelompok",
+      siswa.cabang
+        .map((c) => `${c.nama_hari}: ${c.kelas_nama}`)
+        .join("; "),
+    ],
+    ["Status Siswa", siswa.aktif ? "Aktif" : "Nonaktif"],
+    ["Bulan", bulanLabel],
+    [],
+    ["Sesi", "Hadir", "Sakit", "Izin", "Alpa", "Total Tercatat", "Persentase Hadir (%)"],
+    ...data.sesi_aktif.map((sesi) => {
+      const r = data.ringkasan[sesi];
+      return [
+        SESI_LABEL[sesi],
+        r?.hadir ?? 0,
+        r?.sakit ?? 0,
+        r?.izin ?? 0,
+        r?.alpa ?? 0,
+        r?.total ?? 0,
+        r?.persen_hadir ?? "",
+      ];
+    }),
+    [
+      "Gabungan",
+      data.ringkasan.gabungan.hadir,
+      data.ringkasan.gabungan.sakit,
+      data.ringkasan.gabungan.izin,
+      data.ringkasan.gabungan.alpa,
+      data.ringkasan.gabungan.total,
+      data.ringkasan.gabungan.persen_hadir ?? "",
+    ],
+  ];
+  const lembarRingkasan = XLSX.utils.aoa_to_sheet(ringkasanBaris);
+  lembarRingkasan["!cols"] = [
+    { wch: 24 },
+    { wch: 18 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 24 },
+  ];
+  XLSX.utils.book_append_sheet(buku, lembarRingkasan, "Ringkasan");
+  const lembarRincian = XLSX.utils.aoa_to_sheet([
+    ["Tanggal", "Hari", "Sesi", "Status", "Keterangan", "Kelompok Terabsen", "Cabang"],
+    ...data.rincian.map((r) => [
+      r.tanggal,
+      r.nama_hari,
+      r.sesi_label,
+      LABEL_STATUS[r.status] ?? r.status,
+      r.keterangan ?? "",
+      r.kelompok_nama ?? "",
+      r.cabang ? "Ya" : "",
+    ]),
+  ]);
+  lembarRincian["!cols"] = [
+    { wch: 14 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 30 },
+    { wch: 24 },
+    { wch: 10 },
+  ];
+  XLSX.utils.book_append_sheet(buku, lembarRincian, "Rincian");
+  const isi = XLSX.write(buku, { bookType: "xlsx", type: "array" }) as ArrayBuffer;
+  unduhBerkas(
+    new Blob([isi], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }),
+    `rekap-absen-siswa-${namaFileAman(siswa.nama)}-${data.bulan}.xlsx`,
+  );
+}
+
+export async function exportRekapKelasUmumAbsensi(
+  data: RekapKelasUmumAbsensi,
+  bulanLabel: string,
+) {
+  const kolom = [
+    "No",
+    "Nama Siswa",
+    "NIS",
+    "NISN",
+    "Kelompok/Mapel",
+    "Cabang Kelompok",
+    "Status Siswa",
+    ...data.sesi_aktif.flatMap((sesi) => [
+      `${SESI_LABEL[sesi]} Hadir`,
+      `${SESI_LABEL[sesi]} Sakit`,
+      `${SESI_LABEL[sesi]} Izin`,
+      `${SESI_LABEL[sesi]} Alpa`,
+      `${SESI_LABEL[sesi]} Total`,
+      `${SESI_LABEL[sesi]} Persentase Hadir (%)`,
+    ]),
+    "Gabungan Total",
+    "Gabungan Persentase Hadir (%)",
+  ];
+  const blob = await buatBuku(
+    `Rekap Kelas ${data.kelas_umum.nama}`.slice(0, 31),
+    kolom,
+    data.rekap.map((r, indeks) => [
+      indeks + 1,
+      r.nama,
+      r.nis ?? "",
+      r.nisn ?? "",
+      r.kelompok_utama_nama ?? "",
+      r.cabang.map((c) => `${c.nama_hari}: ${c.kelas_nama}`).join("; "),
+      r.aktif ? "Aktif" : "Nonaktif",
+      ...data.sesi_aktif.flatMap((sesi) => {
+        const ringkas = r.sesi[sesi];
+        return [
+          ringkas?.hadir ?? 0,
+          ringkas?.sakit ?? 0,
+          ringkas?.izin ?? 0,
+          ringkas?.alpa ?? 0,
+          ringkas?.total ?? 0,
+          ringkas?.persen_hadir ?? "",
+        ];
+      }),
+      r.gabungan.total,
+      r.gabungan.persen_hadir ?? "",
+    ]),
+    [
+      `Rekap absensi kelas umum ${data.kelas_umum.nama} bulan ${bulanLabel}.`,
+      "Kolom Kelompok/Mapel adalah kelompok pembelajaran utama siswa; kolom Cabang Kelompok berisi kelompok lain yang diikuti pada hari tertentu.",
+      "Siswa nonaktif hanya tampil bila masih punya catatan absensi pada bulan ini.",
+      "Persentase hadir dihitung dari hari yang tercatat pada sesi tersebut.",
+    ],
+  );
+  unduhBerkas(
+    blob,
+    `rekap-absen-kelas-umum-${namaFileAman(data.kelas_umum.nama)}-${data.bulan}.xlsx`,
   );
 }
 
