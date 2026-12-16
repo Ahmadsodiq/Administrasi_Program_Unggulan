@@ -7,6 +7,7 @@ const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Siswa = lazy(() => import("./pages/Siswa"));
 const Ustadz = lazy(() => import("./pages/Ustadz"));
 const Master = lazy(() => import("./pages/Master"));
+const NonMuqim = lazy(() => import("./pages/NonMuqim"));
 const Pengaturan = lazy(() => import("./pages/Pengaturan"));
 const Placeholder = lazy(() => import("./pages/Placeholder"));
 
@@ -58,6 +59,12 @@ const MENU: MenuItem[] = [
     keterangan:
       "Kehadiran siswa dan ustadz, rekap bulanan, export Excel, dan cetak daftar hadir.",
     tahap: "Tahap 3 · Operasional",
+  },
+  {
+    key: "non_muqim",
+    label: "Siswa Non Muqim",
+    grup: "Operasional",
+    roles: SEMUA_PERAN,
   },
   {
     key: "nilai",
@@ -142,6 +149,14 @@ function MenuIcon({ menuKey }: { menuKey: MenuKey }) {
         <svg {...common}>
           <rect x="5" y="4" width="14" height="17" rx="2" />
           <path d="m9 13 2 2 4-4M9 4.5h6" />
+        </svg>
+      );
+    case "non_muqim":
+      return (
+        <svg {...common}>
+          <path d="M4 21v-8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8" />
+          <path d="M2.5 21h19M12 11V4M9 6.5 12 4l3 2.5" />
+          <path d="m9.5 16.5 1.8 1.8 3.2-3.6" />
         </svg>
       );
     case "nilai":
@@ -599,6 +614,12 @@ export default function App() {
               <Ustadz pengaturan={status.pengaturan} saklar={status.saklar} />
             ) : menuAktif === "master" && user.role !== "ustadz" ? (
               <Master />
+            ) : menuAktif === "non_muqim" ? (
+              <NonMuqim
+                user={user}
+                pengaturan={status.pengaturan}
+                saklar={status.saklar}
+              />
             ) : menuAktif === "pengaturan" && user.role === "admin" ? (
               <Pengaturan
                 pengaturanAwal={status.pengaturan}

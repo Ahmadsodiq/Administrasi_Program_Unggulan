@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
-import { api } from "../lib/api";
-import type { Kelas, Mapel, SiswaAnggotaKelas } from "../lib/api";
+import { NAMA_HARI, api } from "../lib/api";
+import type {
+  Kelas,
+  Mapel,
+  SiswaAnggotaKelas,
+  SiswaCabangKelas,
+} from "../lib/api";
 import {
   LencanaAktif,
   Modal,
@@ -245,7 +250,20 @@ export default function Master() {
                     </td>
                     <td className="px-4 py-3 text-gray-600">
                       {tab === "kelas" ? (
-                        `${(item as Kelas).jumlah_siswa} siswa`
+                        <>
+                          {(item as Kelas).jumlah_siswa} siswa
+                          {(item as Kelas).jumlah_efektif_hari_ini !== null &&
+                          ((item as Kelas).cabang_masuk_hari_ini ?? 0) +
+                            ((item as Kelas).cabang_keluar_hari_ini ?? 0) >
+                            0 ? (
+                            <span className="block text-xs text-gray-400">
+                              hari ini efektif{" "}
+                              {(item as Kelas).jumlah_efektif_hari_ini} (cabang
+                              masuk {(item as Kelas).cabang_masuk_hari_ini} ·
+                              keluar {(item as Kelas).cabang_keluar_hari_ini})
+                            </span>
+                          ) : null}
+                        </>
                       ) : (
                         <LencanaAktif aktif={item.aktif} />
                       )}
@@ -301,6 +319,9 @@ export default function Master() {
         <ModalAnggotaKelas
           kelas={kelasAnggota}
           onTutup={() => setKelasAnggota(null)}
+          onBerubah={async () => {
+            await muat();
+          }}
           onSelesai={async (pesan) => {
             setKelasAnggota(null);
             setError("");
@@ -401,6 +422,54 @@ export default function Master() {
 type SaringAnggota = "semua" | "anggota" | "belum" | "lain";
 
 function ModalAnggotaKelas({
+  kelas,
+  onTutup,
+  onBerubah,
+  onSelesai,
+}: {
+  kelas: Kelas;
+  onTutup: () => void;
+  onBerubah: () => void | Promise<void>;
+  onSelesai: (pesan: string) => void | Promise<void>;
+}) {
+  const [tabModal, setTabModal] = useState<"utama" | "hari">("utama");
+  return (
+    <Modal judul={`Anggota ${kelas.nama}`} onTutup={onTutup} lebar="max-w-2xl">
+      <div className="mb-3 flex rounded-xl bg-gray-100 p-1">
+        {(
+          [
+            ["utama", "Kelas utama"],
+            ["hari", "Hari tertentu"],
+          ] as Array<["utama" | "hari", string]>
+        ).map(([kunci, teks]) => (
+          <button
+            key={kunci}
+            type="button"
+            onClick={() => setTabModal(kunci)}
+            className={`flex-1 rounded-lg px-3 py-2 text-sm font-semibold transition ${
+              tabModal === kunci
+                ? "bg-yellow-400 text-gray-900"
+                : "text-gray-600 hover:text-gray-900"
+            }`}
+          >
+            {teks}
+          </button>
+        ))}
+      </div>
+      {tabModal === "utama" ? (
+        <IsiAnggotaUtama kelas={kelas} onTutup={onTutup} onSelesai={onSelesai} />
+      ) : (
+        <IsiAnggotaHariTertentu
+          kelas={kelas}
+          onTutup={onTutup}
+          onBerubah={onBerubah}
+        />
+      )}
+    </Modal>
+  );
+}
+
+function IsiAnggotaUtama({
   kelas,
   onTutup,
   onSelesai,
@@ -546,12 +615,13 @@ function ModalAnggotaKelas({
   );
 
   return (
-    <Modal judul={`Anggota ${kelas.nama}`} onTutup={onTutup} lebar="max-w-2xl">
       <div className="space-y-3">
         <p className="text-sm leading-6 text-gray-600">
-          Centang siswa untuk masuk ke kelas ini, lepas centang untuk keluar.
-          Siswa berlabel kelas lain akan <strong>pindah</strong> ke kelas ini
-          setelah disimpan.
+          Centang siswa untuk masuk ke kelas ini sebagai{" "}
+          <strong>kelas utama</strong>, lepas centang untuk keluar. Siswa
+          berlabel kelas lain akan <strong>pindah</strong> ke kelas ini setelah
+          disimpan. Untuk ikut kelas ini pada hari tertentu saja, pakai tab{" "}
+          <strong>Hari tertentu</strong>.
         </p>
         <PesanError pesan={error} />
         <input
@@ -649,6 +719,22 @@ function ModalAnggotaKelas({
                           Nonaktif
                         </span>
                       ) : null}
+                      {(siswa.cabang ?? [])
+                        .filter((c) =>
+                          anggotaAwal
+                            ? c.kelas_id !== kelas.id
+                            : c.kelas_id === kelas.id,
+                        )
+                        .map((c) => (
+                          <span
+                            key={`${c.hari}-${c.kelas_id}`}
+                            className="rounded-full bg-sky-100 px-2 py-0.5 text-right text-[11px] font-semibold text-sky-800"
+                          >
+                            {anggotaAwal
+                              ? `${c.nama_hari} ikut ${c.kelas_nama}`
+                              : `${c.nama_hari} saja · utama: ${siswa.kelas_nama ?? "belum berkelas"}`}
+                          </span>
+                        ))}
                     </span>
                   </label>
                 </li>
@@ -680,6 +766,345 @@ function ModalAnggotaKelas({
           </div>
         </div>
       </div>
-    </Modal>
+  );
+}
+
+type SaringCabang = "semua" | "cabang" | "utama" | "lain";
+
+function IsiAnggotaHariTertentu({
+  kelas,
+  onTutup,
+  onBerubah,
+}: {
+  kelas: Kelas;
+  onTutup: () => void;
+  onBerubah: () => void | Promise<void>;
+}) {
+  const hariAwal = (() => {
+    const hariJs = new Date().getDay();
+    return hariJs === 0 ? 7 : hariJs;
+  })();
+  const [hari, setHari] = useState(hariAwal);
+  const [daftar, setDaftar] = useState<SiswaCabangKelas[]>([]);
+  const [awal, setAwal] = useState<Set<number>>(new Set());
+  const [terpilih, setTerpilih] = useState<Set<number>>(new Set());
+  const [cari, setCari] = useState("");
+  const [saring, setSaring] = useState<SaringCabang>("semua");
+  const [memuat, setMemuat] = useState(true);
+  const [menyimpan, setMenyimpan] = useState(false);
+  const [error, setError] = useState("");
+  const [sukses, setSukses] = useState("");
+  const [muatUlang, setMuatUlang] = useState(0);
+
+  useEffect(() => {
+    let batal = false;
+    setMemuat(true);
+    (async () => {
+      try {
+        const data = await api<{
+          ok: boolean;
+          siswa: SiswaCabangKelas[];
+          cabang_ids: number[];
+        }>(`/api/kelas/${kelas.id}/cabang?hari=${hari}`);
+        if (batal) return;
+        setDaftar(data.siswa);
+        setAwal(new Set(data.cabang_ids));
+        setTerpilih(new Set(data.cabang_ids));
+        setError("");
+      } catch (err) {
+        if (!batal) {
+          setDaftar([]);
+          setAwal(new Set());
+          setTerpilih(new Set());
+          setError(
+            err instanceof Error ? err.message : "Daftar siswa gagal dimuat.",
+          );
+        }
+      } finally {
+        if (!batal) setMemuat(false);
+      }
+    })();
+    return () => {
+      batal = true;
+    };
+  }, [kelas.id, hari, muatUlang]);
+
+  const tampil = useMemo(() => {
+    const kata = cari.trim().toLowerCase();
+    return daftar.filter((siswa) => {
+      if (saring === "cabang" && !awal.has(siswa.id)) return false;
+      if (saring === "utama" && !siswa.utama_di_sini) return false;
+      if (saring === "lain" && (siswa.utama_di_sini || awal.has(siswa.id))) {
+        return false;
+      }
+      if (!kata) return true;
+      return (
+        siswa.nama.toLowerCase().includes(kata) ||
+        (siswa.nis ?? "").toLowerCase().includes(kata) ||
+        (siswa.nisn ?? "").toLowerCase().includes(kata) ||
+        (siswa.kelas_nama ?? "").toLowerCase().includes(kata)
+      );
+    });
+  }, [daftar, cari, saring, awal]);
+
+  const perubahan = useMemo(() => {
+    let masuk = 0;
+    let pindahCabang = 0;
+    let keluar = 0;
+    for (const siswa of daftar) {
+      if (siswa.utama_di_sini) continue;
+      const dipilih = terpilih.has(siswa.id);
+      if (dipilih && !awal.has(siswa.id)) {
+        if (siswa.cabang_kelas_id === null) masuk += 1;
+        else pindahCabang += 1;
+      }
+      if (!dipilih && awal.has(siswa.id)) keluar += 1;
+    }
+    return { masuk, pindahCabang, keluar, total: masuk + pindahCabang + keluar };
+  }, [daftar, terpilih, awal]);
+
+  function alih(id: number, dipilih: boolean) {
+    setTerpilih((sebelum) => {
+      const berikut = new Set(sebelum);
+      if (dipilih) berikut.add(id);
+      else berikut.delete(id);
+      return berikut;
+    });
+  }
+
+  function pilihSemuaTampil() {
+    setTerpilih((sebelum) => {
+      const berikut = new Set(sebelum);
+      for (const siswa of tampil) {
+        if (!siswa.utama_di_sini) berikut.add(siswa.id);
+      }
+      return berikut;
+    });
+  }
+
+  async function simpan() {
+    if (perubahan.pindahCabang + perubahan.keluar > 0) {
+      const rincian = [
+        perubahan.pindahCabang > 0
+          ? `${perubahan.pindahCabang} siswa pindah cabang dari kelas lain`
+          : "",
+        perubahan.keluar > 0
+          ? `${perubahan.keluar} siswa kembali ke kelas utamanya`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" dan ");
+      if (
+        !window.confirm(
+          `Simpan anggota hari ${NAMA_HARI[hari - 1]} di "${kelas.nama}"? ${rincian}.`,
+        )
+      ) {
+        return;
+      }
+    }
+    setError("");
+    setSukses("");
+    setMenyimpan(true);
+    try {
+      const data = await api<{ ok: boolean; message: string }>(
+        `/api/kelas/${kelas.id}/cabang`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ hari, siswa_ids: [...terpilih] }),
+        },
+      );
+      setSukses(data.message);
+      setMuatUlang((n) => n + 1);
+      await onBerubah();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Anggota hari tertentu gagal disimpan.",
+      );
+    } finally {
+      setMenyimpan(false);
+    }
+  }
+
+  const chipSaring = (kunci: SaringCabang, teks: string) => (
+    <button
+      key={kunci}
+      type="button"
+      onClick={() => setSaring(kunci)}
+      className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+        saring === kunci
+          ? "bg-yellow-400 text-gray-900"
+          : "bg-gray-100 text-gray-600 hover:text-gray-900"
+      }`}
+    >
+      {teks}
+    </button>
+  );
+
+  return (
+    <div className="space-y-3">
+      <p className="text-sm leading-6 text-gray-600">
+        Pilih hari, lalu centang siswa dari kelas mana pun yang pada hari itu
+        ikut <strong>{kelas.nama}</strong>. Kelas utamanya tidak berubah; lepas
+        centang untuk mengembalikannya ke kelas utama pada hari itu.
+      </p>
+      <PesanError pesan={error} />
+      <PesanSukses pesan={sukses} />
+      <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+        {NAMA_HARI.map((namaHari, indeks) => (
+          <button
+            key={namaHari}
+            type="button"
+            onClick={() => {
+              setHari(indeks + 1);
+              setSukses("");
+            }}
+            className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+              hari === indeks + 1
+                ? "bg-yellow-400 text-gray-900"
+                : "bg-gray-100 text-gray-600 hover:text-gray-900"
+            }`}
+          >
+            {namaHari}
+          </button>
+        ))}
+      </div>
+      <input
+        className={inputClass}
+        placeholder="Cari nama, NIS, NISN, atau kelas utama..."
+        value={cari}
+        onChange={(event) => setCari(event.target.value)}
+      />
+      <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+        {chipSaring("semua", "Semua siswa")}
+        {chipSaring("cabang", `Cabang ${NAMA_HARI[hari - 1]}`)}
+        {chipSaring("utama", "Kelas utama di sini")}
+        {chipSaring("lain", "Lainnya")}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-sm text-gray-600">
+        <button type="button" className={tombolKecil} onClick={pilihSemuaTampil}>
+          Pilih semua tampil
+        </button>
+        <button
+          type="button"
+          className={tombolKecil}
+          onClick={() => setTerpilih(new Set())}
+        >
+          Kosongkan pilihan
+        </button>
+        <span className="ml-auto font-semibold text-gray-900">
+          {terpilih.size} siswa cabang {NAMA_HARI[hari - 1]}
+        </span>
+      </div>
+
+      {memuat ? (
+        <p className="rounded-xl border border-gray-200 p-4 text-sm text-gray-500">
+          Memuat daftar siswa...
+        </p>
+      ) : tampil.length === 0 ? (
+        <p className="rounded-xl border border-gray-200 p-4 text-sm leading-6 text-gray-500">
+          Tidak ada siswa yang cocok dengan pencarian/saringan ini.
+        </p>
+      ) : (
+        <ul className="max-h-[42vh] divide-y divide-gray-100 overflow-y-auto rounded-xl border border-gray-200">
+          {tampil.map((siswa) => {
+            const dipilih = terpilih.has(siswa.id);
+            const cabangAwal = awal.has(siswa.id);
+            const cabangKeluar =
+              siswa.utama_di_sini &&
+              siswa.cabang_kelas_id !== null &&
+              siswa.cabang_kelas_id !== kelas.id;
+            return (
+              <li key={siswa.id}>
+                <label
+                  className={`flex min-h-[54px] items-center gap-3 px-3 py-2 transition ${
+                    siswa.utama_di_sini
+                      ? "bg-gray-50"
+                      : dipilih
+                        ? "cursor-pointer bg-yellow-50"
+                        : "cursor-pointer hover:bg-gray-50"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={siswa.utama_di_sini ? false : dipilih}
+                    disabled={siswa.utama_di_sini}
+                    onChange={(event) => alih(siswa.id, event.target.checked)}
+                    className="h-6 w-6 shrink-0 accent-yellow-500 disabled:opacity-30"
+                    aria-label={`Pilih ${siswa.nama} cabang ${NAMA_HARI[hari - 1]}`}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span
+                      className="block truncate text-sm font-semibold text-gray-900"
+                      title={siswa.nama}
+                    >
+                      {siswa.nama}
+                    </span>
+                    <span className="block truncate text-xs text-gray-500">
+                      {[
+                        siswa.nis ? `NIS ${siswa.nis}` : "",
+                        siswa.nisn ? `NISN ${siswa.nisn}` : "",
+                        siswa.kelas_nama
+                          ? `utama: ${siswa.kelas_nama}`
+                          : "belum berkelas",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 flex-col items-end gap-1">
+                    {siswa.utama_di_sini ? (
+                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                        Kelas utama
+                      </span>
+                    ) : cabangAwal ? (
+                      <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
+                        {NAMA_HARI[hari - 1]} saja di sini
+                      </span>
+                    ) : siswa.cabang_kelas_nama ? (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-right text-[11px] font-semibold text-amber-800">
+                        {NAMA_HARI[hari - 1]} cabang ke {siswa.cabang_kelas_nama}
+                      </span>
+                    ) : null}
+                    {cabangKeluar ? (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-right text-[11px] font-semibold text-amber-800">
+                        {NAMA_HARI[hari - 1]} ikut {siswa.cabang_kelas_nama}
+                      </span>
+                    ) : null}
+                    {!siswa.aktif ? (
+                      <span className="rounded-full bg-gray-200 px-2 py-0.5 text-[11px] font-semibold text-gray-600">
+                        Nonaktif
+                      </span>
+                    ) : null}
+                  </span>
+                </label>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <div className="sticky bottom-0 -mx-5 border-t border-gray-100 bg-white px-5 pb-1 pt-3">
+        <p className="mb-2 text-xs leading-5 text-gray-500">
+          {perubahan.total === 0
+            ? `Belum ada perubahan cabang hari ${NAMA_HARI[hari - 1]}.`
+            : `Perubahan: ${perubahan.masuk} cabang masuk, ${perubahan.pindahCabang} pindah cabang, ${perubahan.keluar} kembali ke kelas utama.`}
+        </p>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            className={`${tombolUtama} flex-1 sm:flex-none`}
+            disabled={memuat || menyimpan || perubahan.total === 0}
+            onClick={simpan}
+          >
+            {menyimpan
+              ? "Menyimpan..."
+              : `Simpan hari ${NAMA_HARI[hari - 1]} (${terpilih.size} siswa)`}
+          </button>
+          <button type="button" className={tombolKedua} onClick={onTutup}>
+            Tutup
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

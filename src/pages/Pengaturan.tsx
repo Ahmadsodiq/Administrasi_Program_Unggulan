@@ -24,6 +24,7 @@ const MENU_LABEL: Record<MenuKey, string> = {
   master: "Kelas/Kelompok & Mapel",
   jadwal: "Jadwal",
   absensi: "Absensi",
+  non_muqim: "Siswa Non Muqim",
   nilai: "Nilai",
   persuratan: "Persuratan",
   pengaturan: "Pengaturan",

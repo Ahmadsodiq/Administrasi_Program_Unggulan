@@ -8,6 +8,7 @@ type Hitungan = {
   kelas: number;
   mapel: number;
   pengguna: number;
+  non_muqim: number | null;
 };
 
 type Props = {
@@ -16,8 +17,17 @@ type Props = {
   saklar: Saklar;
 };
 
-const KARTU: Array<{ kunci: keyof Hitungan; label: string; keterangan: string }> = [
+const KARTU: Array<{
+  kunci: Exclude<keyof Hitungan, "pengguna">;
+  label: string;
+  keterangan: string;
+}> = [
   { kunci: "siswa", label: "Data Siswa", keterangan: "Siswa aktif program sore" },
+  {
+    kunci: "non_muqim",
+    label: "Siswa Non Muqim",
+    keterangan: "Siswa non muqim aktif",
+  },
   { kunci: "ustadz", label: "Ustadz/Guru", keterangan: "Pengajar aktif program sore" },
   { kunci: "kelas", label: "Kelas/Kelompok", keterangan: "Kelompok belajar aktif" },
   { kunci: "mapel", label: "Mapel/Program", keterangan: "Mata pelajaran atau program aktif" },
@@ -67,7 +77,7 @@ export default function Dashboard({ user, pengaturan, saklar }: Props) {
         </div>
       ) : null}
 
-      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <section className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         {KARTU.map((kartu) => (
           <article
             key={kartu.kunci}
@@ -75,9 +85,13 @@ export default function Dashboard({ user, pengaturan, saklar }: Props) {
           >
             <p className="text-sm font-medium text-gray-500">{kartu.label}</p>
             <p className="mt-2 text-3xl font-bold text-gray-900">
-              {hitungan ? hitungan[kartu.kunci] : "…"}
+              {hitungan ? (hitungan[kartu.kunci] ?? "—") : "…"}
             </p>
-            <p className="mt-1 text-xs leading-5 text-gray-500">{kartu.keterangan}</p>
+            <p className="mt-1 text-xs leading-5 text-gray-500">
+              {kartu.kunci === "non_muqim" && hitungan && hitungan.non_muqim === null
+                ? "Jalankan SQL 0002 dulu"
+                : kartu.keterangan}
+            </p>
           </article>
         ))}
       </section>

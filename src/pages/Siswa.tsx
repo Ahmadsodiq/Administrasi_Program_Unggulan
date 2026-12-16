@@ -379,6 +379,13 @@ export default function Siswa({ user, pengaturan, saklar }: Props) {
                       </td>
                       <td className="px-4 py-3 text-gray-600">
                         {siswa.kelas_nama ?? "Belum berkelas"}
+                        {(siswa.cabang ?? []).length > 0 ? (
+                          <span className="block text-xs text-sky-700">
+                            {(siswa.cabang ?? [])
+                              .map((c) => `${c.nama_hari}: ${c.kelas_nama}`)
+                              .join(" · ")}
+                          </span>
+                        ) : null}
                       </td>
                       <td className="px-4 py-3 text-gray-600">
                         {siswa.nama_orang_tua ?? "—"}

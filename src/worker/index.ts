@@ -41,6 +41,7 @@ const MENU_KEYS = [
   "master",
   "jadwal",
   "absensi",
+  "non_muqim",
   "nilai",
   "persuratan",
   "pengaturan",
@@ -67,6 +68,7 @@ const DEFAULT_SAKLAR_MENU: SaklarMenu = {
   master: true,
   jadwal: true,
   absensi: true,
+  non_muqim: true,
   nilai: true,
   persuratan: true,
   pengaturan: true,
@@ -520,6 +522,19 @@ app.get("/api/dashboard", requireAuth, async (c) => {
     db.prepare("SELECT COUNT(*) AS jumlah FROM mapel WHERE aktif = 1").first<{ jumlah: number }>(),
     db.prepare("SELECT COUNT(*) AS jumlah FROM users WHERE aktif = 1").first<{ jumlah: number }>(),
   ]);
+  // Kolom non_muqim baru ada setelah SQL 0002 dijalankan; dashboard tidak
+  // boleh ikut gagal sebelum itu, jadi hitungannya null bila belum siap.
+  let nonMuqim: number | null = null;
+  try {
+    const row = await db
+      .prepare(
+        "SELECT COUNT(*) AS jumlah FROM siswa WHERE aktif = 1 AND non_muqim = 1",
+      )
+      .first<{ jumlah: number }>();
+    nonMuqim = row?.jumlah ?? 0;
+  } catch {
+    nonMuqim = null;
+  }
   return c.json({
     ok: true,
     hitungan: {
@@ -528,6 +543,7 @@ app.get("/api/dashboard", requireAuth, async (c) => {
       kelas: kelas?.jumlah ?? 0,
       mapel: mapel?.jumlah ?? 0,
       pengguna: pengguna?.jumlah ?? 0,
+      non_muqim: nonMuqim,
     },
   });
 });
@@ -762,6 +778,117 @@ function requireFitur(fitur: FiturKey, label: string) {
   };
 }
 
+function requireMenu(menu: MenuKey, label: string) {
+  return async (c: Context<{ Bindings: Env; Variables: Variables }>, next: Next) => {
+    const pengaturan = await readPengaturan(c.env.DB);
+    if (!parseSaklarMenu(pengaturan.saklar_menu)[menu]) {
+      return c.json(
+        {
+          ok: false,
+          message: `Menu ${label} sedang dinonaktifkan di Pengaturan. Hubungi admin untuk mengaktifkannya.`,
+        },
+        403,
+      );
+    }
+    await next();
+  };
+}
+
+// ===== Kelas cabang per hari (migrasi 0003) =====
+// Kelas utama siswa tetap siswa.kelas_id. Baris siswa_kelas_hari berarti
+// pada hari itu siswa ikut kelas cabang, menimpa kelas utamanya.
+
+const NAMA_HARI = [
+  "Senin",
+  "Selasa",
+  "Rabu",
+  "Kamis",
+  "Jumat",
+  "Sabtu",
+  "Minggu",
+] as const;
+
+const PESAN_SQL_0003 =
+  "Fitur kelas cabang per hari belum siap. Jalankan dulu isi file migrations/0003_kelas_cabang.sql sekali di D1 Console, lalu muat ulang halaman ini.";
+
+async function cabangSiap(db: D1Database): Promise<boolean> {
+  const tabel = await db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'siswa_kelas_hari'",
+    )
+    .first<{ name: string }>();
+  return Boolean(tabel);
+}
+
+function requireCabangSiap() {
+  return async (c: Context<{ Bindings: Env; Variables: Variables }>, next: Next) => {
+    if (!(await cabangSiap(c.env.DB))) {
+      return c.json({ ok: false, kode: "sql_0003_belum", message: PESAN_SQL_0003 }, 503);
+    }
+    await next();
+  };
+}
+
+function hariDariNilai(value: unknown): number | null {
+  const hari = Number(value);
+  return Number.isInteger(hari) && hari >= 1 && hari <= 7 ? hari : null;
+}
+
+function hariDariTanggal(tanggal: string): number {
+  const hariJs = new Date(`${tanggal}T00:00:00Z`).getUTCDay();
+  return hariJs === 0 ? 7 : hariJs;
+}
+
+function hariIniJakarta(): number {
+  const nama = new Intl.DateTimeFormat("en-US", {
+    weekday: "short",
+    timeZone: "Asia/Jakarta",
+  }).format(new Date());
+  const peta: Record<string, number> = {
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6,
+    Sun: 7,
+  };
+  return peta[nama] ?? 1;
+}
+
+type CabangRow = {
+  siswa_id: number;
+  hari: number;
+  kelas_id: number;
+  kelas_nama: string;
+};
+
+async function ambilSemuaCabang(db: D1Database): Promise<Map<number, CabangRow[]>> {
+  const result = await db
+    .prepare(
+      `SELECT h.siswa_id, h.hari, h.kelas_id, k.nama AS kelas_nama
+       FROM siswa_kelas_hari h JOIN kelas k ON k.id = h.kelas_id
+       ORDER BY h.hari`,
+    )
+    .all<CabangRow>();
+  const peta = new Map<number, CabangRow[]>();
+  for (const row of result.results ?? []) {
+    const daftar = peta.get(row.siswa_id) ?? [];
+    daftar.push(row);
+    peta.set(row.siswa_id, daftar);
+  }
+  return peta;
+}
+
+function cabangPublik(rows: CabangRow[] | undefined) {
+  return (rows ?? []).map((row) => ({
+    hari: row.hari,
+    nama_hari: NAMA_HARI[row.hari - 1],
+    kelas_id: row.kelas_id,
+    kelas_nama: row.kelas_nama,
+  }));
+}
+
 function teksWajib(value: unknown, maks = 160): string {
   return typeof value === "string" ? value.trim().slice(0, maks) : "";
 }
@@ -836,6 +963,8 @@ type KelasRow = {
   wali_kelas: string | null;
   aktif: number;
   jumlah_siswa?: number;
+  cabang_masuk_hari_ini?: number | null;
+  cabang_keluar_hari_ini?: number | null;
 };
 
 type MapelRow = {
@@ -847,6 +976,8 @@ type MapelRow = {
 };
 
 function kelasPublik(row: KelasRow) {
+  const masuk = row.cabang_masuk_hari_ini ?? null;
+  const keluar = row.cabang_keluar_hari_ini ?? null;
   return {
     id: row.id,
     nama: row.nama,
@@ -854,6 +985,12 @@ function kelasPublik(row: KelasRow) {
     wali_kelas: row.wali_kelas,
     aktif: row.aktif === 1,
     jumlah_siswa: row.jumlah_siswa ?? 0,
+    cabang_masuk_hari_ini: masuk,
+    cabang_keluar_hari_ini: keluar,
+    jumlah_efektif_hari_ini:
+      masuk === null || keluar === null
+        ? null
+        : (row.jumlah_siswa ?? 0) - keluar + masuk,
   };
 }
 
@@ -882,7 +1019,37 @@ app.get("/api/kelas", requireAuth, async (c) => {
   )
     .bind(...bind)
     .all<KelasRow>();
-  return c.json({ ok: true, kelas: (result.results ?? []).map(kelasPublik) });
+  const daftarKelas = result.results ?? [];
+  // Hitungan cabang hari ini hanya bila SQL 0003 sudah dijalankan;
+  // sebelum itu nilainya null dan daftar kelas tetap jalan.
+  if (await cabangSiap(c.env.DB)) {
+    const hari = hariIniJakarta();
+    const [masuk, keluar] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT h.kelas_id AS id, COUNT(*) AS jumlah
+         FROM siswa_kelas_hari h JOIN siswa s ON s.id = h.siswa_id AND s.aktif = 1
+         WHERE h.hari = ? AND (s.kelas_id IS NULL OR s.kelas_id <> h.kelas_id)
+         GROUP BY h.kelas_id`,
+      )
+        .bind(hari)
+        .all<{ id: number; jumlah: number }>(),
+      c.env.DB.prepare(
+        `SELECT s.kelas_id AS id, COUNT(*) AS jumlah
+         FROM siswa_kelas_hari h JOIN siswa s ON s.id = h.siswa_id AND s.aktif = 1
+         WHERE h.hari = ? AND s.kelas_id IS NOT NULL AND s.kelas_id <> h.kelas_id
+         GROUP BY s.kelas_id`,
+      )
+        .bind(hari)
+        .all<{ id: number; jumlah: number }>(),
+    ]);
+    const petaMasuk = new Map((masuk.results ?? []).map((r) => [r.id, r.jumlah]));
+    const petaKeluar = new Map((keluar.results ?? []).map((r) => [r.id, r.jumlah]));
+    for (const row of daftarKelas) {
+      row.cabang_masuk_hari_ini = petaMasuk.get(row.id) ?? 0;
+      row.cabang_keluar_hari_ini = petaKeluar.get(row.id) ?? 0;
+    }
+  }
+  return c.json({ ok: true, kelas: daftarKelas.map(kelasPublik) });
 });
 
 async function simpanKelas(
@@ -959,13 +1126,19 @@ app.delete("/api/kelas/:id", requireAuth, requireRole(...PERAN_TULIS), async (c)
     .bind(id)
     .first<{ id: number; nama: string }>();
   if (!ada) return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
-  await c.env.DB.prepare("UPDATE siswa SET kelas_id = NULL WHERE kelas_id = ?")
-    .bind(id)
-    .run();
-  await c.env.DB.prepare("DELETE FROM kelas WHERE id = ?").bind(id).run();
+  const pernyataan = [
+    c.env.DB.prepare("UPDATE siswa SET kelas_id = NULL WHERE kelas_id = ?").bind(id),
+  ];
+  if (await cabangSiap(c.env.DB)) {
+    pernyataan.push(
+      c.env.DB.prepare("DELETE FROM siswa_kelas_hari WHERE kelas_id = ?").bind(id),
+    );
+  }
+  pernyataan.push(c.env.DB.prepare("DELETE FROM kelas WHERE id = ?").bind(id));
+  await c.env.DB.batch(pernyataan);
   return c.json({
     ok: true,
-    message: `Kelas/kelompok "${ada.nama}" dihapus. Siswa di dalamnya kini belum berkelas.`,
+    message: `Kelas/kelompok "${ada.nama}" dihapus. Siswa di dalamnya kini belum berkelas, dan cabang hari tertentu ke kelas ini ikut dibersihkan.`,
   });
 });
 
@@ -1053,6 +1226,10 @@ app.get(
         .bind(kelasId)
         .all<{ id: number }>(),
     ]);
+    const siapCabang = await cabangSiap(c.env.DB);
+    const petaCabang = siapCabang
+      ? await ambilSemuaCabang(c.env.DB)
+      : new Map<number, CabangRow[]>();
     const siswa = (daftar.results ?? []).map((row) => ({
       id: row.id,
       nis: row.nis,
@@ -1063,6 +1240,7 @@ app.get(
       kelas_nama: row.kelas_nama,
       aktif: row.aktif === 1,
       anggota: row.kelas_id === kelasId,
+      cabang: cabangPublik(petaCabang.get(row.id)),
     }));
     return c.json({
       ok: true,
@@ -1070,6 +1248,7 @@ app.get(
       siswa,
       anggota_ids: (anggota.results ?? []).map((row) => row.id),
       total: siswa.length,
+      cabang_siap: siapCabang,
     });
   },
 );
@@ -1171,6 +1350,19 @@ app.put(
         ).bind(kelasId, ...potongan),
       );
     }
+    if (await cabangSiap(c.env.DB)) {
+      // Cabang yang kini sama dengan kelas utama tidak diperlukan lagi.
+      pernyataan.push(
+        c.env.DB.prepare(
+          `DELETE FROM siswa_kelas_hari
+           WHERE EXISTS (
+             SELECT 1 FROM siswa s
+             WHERE s.id = siswa_kelas_hari.siswa_id
+               AND s.kelas_id = siswa_kelas_hari.kelas_id
+           )`,
+        ),
+      );
+    }
     await c.env.DB.batch(pernyataan);
 
     const ringkas: string[] = [];
@@ -1189,6 +1381,340 @@ app.put(
         ringkas.length > 0
           ? `Anggota "${kelas.nama}" disimpan: ${ringkas.join(", ")}. Sekarang ${terpilih.length} siswa.`
           : `Anggota "${kelas.nama}" tidak berubah (${terpilih.length} siswa).`,
+    });
+  },
+);
+
+// ===== Anggota hari tertentu: centang cabang per hari =====
+
+app.get(
+  "/api/kelas/:id/cabang",
+  requireAuth,
+  requireCabangSiap(),
+  async (c) => {
+    const kelasId = Number(c.req.param("id"));
+    const kelas = await ambilKelasAtau404(c, kelasId);
+    if (!kelas) {
+      return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+    }
+    const hari = hariDariNilai(c.req.query("hari") ?? hariIniJakarta());
+    if (hari === null) {
+      return c.json(
+        { ok: false, message: "Hari tidak valid. Gunakan angka 1 (Senin) sampai 7 (Minggu)." },
+        400,
+      );
+    }
+    const saring = (c.req.query("saring") ?? "semua").trim().toLowerCase();
+    if (!["semua", "cabang", "utama", "lain"].includes(saring)) {
+      return c.json(
+        {
+          ok: false,
+          message: "Saringan tidak dikenal. Gunakan semua, cabang, utama, atau lain.",
+        },
+        400,
+      );
+    }
+    const cari = (c.req.query("cari") ?? "").trim().slice(0, 100);
+    const where: string[] = [];
+    const bind: unknown[] = [hari];
+    if (saring === "cabang") {
+      where.push("h.kelas_id = ? AND (s.kelas_id IS NULL OR s.kelas_id <> ?)");
+      bind.push(kelasId, kelasId);
+    } else if (saring === "utama") {
+      where.push("s.kelas_id = ?");
+      bind.push(kelasId);
+    } else if (saring === "lain") {
+      where.push(
+        "(s.kelas_id IS NULL OR s.kelas_id <> ?) AND (h.kelas_id IS NULL OR h.kelas_id <> ?)",
+      );
+      bind.push(kelasId, kelasId);
+    }
+    if (cari) {
+      where.push(
+        "(s.nama LIKE ? ESCAPE '\\' OR s.nis LIKE ? ESCAPE '\\' OR s.nisn LIKE ? ESCAPE '\\')",
+      );
+      const pola = `%${escapeLike(cari)}%`;
+      bind.push(pola, pola, pola);
+    }
+    const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const [daftar, cabangSini] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
+                k.nama AS kelas_nama, s.aktif,
+                h.kelas_id AS cabang_kelas_id, kc.nama AS cabang_kelas_nama
+         FROM siswa s
+         LEFT JOIN kelas k ON k.id = s.kelas_id
+         LEFT JOIN siswa_kelas_hari h ON h.siswa_id = s.id AND h.hari = ?
+         LEFT JOIN kelas kc ON kc.id = h.kelas_id
+         ${whereSql}
+         ORDER BY (h.kelas_id = ?) DESC, (s.kelas_id = ?) DESC,
+                  s.aktif DESC, s.nama COLLATE NOCASE
+         LIMIT ?`,
+      )
+        .bind(...bind, kelasId, kelasId, MAKS_ANGGOTA_KELAS)
+        .all<
+          SiswaAnggotaRow & {
+            cabang_kelas_id: number | null;
+            cabang_kelas_nama: string | null;
+          }
+        >(),
+      c.env.DB.prepare(
+        `SELECT h.siswa_id AS id FROM siswa_kelas_hari h
+         JOIN siswa s ON s.id = h.siswa_id
+         WHERE h.hari = ? AND h.kelas_id = ?
+           AND (s.kelas_id IS NULL OR s.kelas_id <> ?)
+         ORDER BY s.nama COLLATE NOCASE`,
+      )
+        .bind(hari, kelasId, kelasId)
+        .all<{ id: number }>(),
+    ]);
+    const siswa = (daftar.results ?? []).map((row) => ({
+      id: row.id,
+      nis: row.nis,
+      nisn: row.nisn,
+      nama: row.nama,
+      jenis_kelamin: row.jenis_kelamin,
+      kelas_id: row.kelas_id,
+      kelas_nama: row.kelas_nama,
+      aktif: row.aktif === 1,
+      utama_di_sini: row.kelas_id === kelasId,
+      cabang_kelas_id: row.cabang_kelas_id,
+      cabang_kelas_nama: row.cabang_kelas_nama,
+      cabang_di_sini:
+        row.cabang_kelas_id === kelasId && row.kelas_id !== kelasId,
+    }));
+    return c.json({
+      ok: true,
+      kelas: { id: kelas.id, nama: kelas.nama, aktif: kelas.aktif === 1 },
+      hari,
+      nama_hari: NAMA_HARI[hari - 1],
+      siswa,
+      cabang_ids: (cabangSini.results ?? []).map((row) => row.id),
+      total: siswa.length,
+    });
+  },
+);
+
+app.put(
+  "/api/kelas/:id/cabang",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireCabangSiap(),
+  async (c) => {
+    const kelasId = Number(c.req.param("id"));
+    const kelas = await ambilKelasAtau404(c, kelasId);
+    if (!kelas) {
+      return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+    }
+    const body = await readJson(c);
+    const hari = hariDariNilai(body?.hari);
+    if (hari === null) {
+      return c.json(
+        { ok: false, message: "Hari tidak valid. Gunakan angka 1 (Senin) sampai 7 (Minggu)." },
+        400,
+      );
+    }
+    const mentah = body?.siswa_ids;
+    if (!Array.isArray(mentah)) {
+      return c.json({ ok: false, message: "Daftar siswa terpilih tidak valid." }, 400);
+    }
+    if (mentah.length > MAKS_ANGGOTA_KELAS) {
+      return c.json(
+        {
+          ok: false,
+          message: `Terlalu banyak siswa dipilih. Maksimal ${MAKS_ANGGOTA_KELAS} siswa sekali simpan.`,
+        },
+        400,
+      );
+    }
+    const terpilih: number[] = [];
+    const terlihat = new Set<number>();
+    for (const nilai of mentah) {
+      const id = Number(nilai);
+      if (!Number.isInteger(id) || id < 1) {
+        return c.json(
+          { ok: false, message: "Ada ID siswa yang tidak valid dalam pilihan." },
+          400,
+        );
+      }
+      if (!terlihat.has(id)) {
+        terlihat.add(id);
+        terpilih.push(id);
+      }
+    }
+
+    // Preload sekali jalan: kelas utama semua siswa + cabang hari itu.
+    const [semuaSiswa, cabangHari] = await Promise.all([
+      c.env.DB.prepare("SELECT id, kelas_id FROM siswa").all<{
+        id: number;
+        kelas_id: number | null;
+      }>(),
+      c.env.DB.prepare(
+        "SELECT siswa_id, kelas_id FROM siswa_kelas_hari WHERE hari = ?",
+      )
+        .bind(hari)
+        .all<{ siswa_id: number; kelas_id: number }>(),
+    ]);
+    const kelasUtama = new Map(
+      (semuaSiswa.results ?? []).map((row) => [row.id, row.kelas_id]),
+    );
+    const hilang = terpilih.filter((id) => !kelasUtama.has(id));
+    if (hilang.length > 0) {
+      return c.json(
+        {
+          ok: false,
+          message: `Siswa dengan ID ${hilang.join(", ")} tidak ditemukan. Muat ulang daftar lalu coba lagi.`,
+        },
+        400,
+      );
+    }
+    const cabangLama = new Map(
+      (cabangHari.results ?? []).map((row) => [row.siswa_id, row.kelas_id]),
+    );
+
+    // Siswa yang kelas utamanya kelas ini tidak dibuatkan baris cabang;
+    // bila ia punya cabang hari itu, centang di sini mengembalikannya.
+    const cabangBaru = terpilih.filter((id) => kelasUtama.get(id) !== kelasId);
+    const utamaDicentang = terpilih.filter((id) => kelasUtama.get(id) === kelasId);
+    let masuk = 0;
+    let pindahCabang = 0;
+    for (const id of cabangBaru) {
+      const lama = cabangLama.get(id);
+      if (lama === kelasId) continue;
+      if (lama === undefined) masuk += 1;
+      else pindahCabang += 1;
+    }
+    const cabangSiniLama = [...cabangLama.entries()]
+      .filter(([id, tujuan]) => tujuan === kelasId && kelasUtama.get(id) !== kelasId)
+      .map(([id]) => id);
+    const keluar = cabangSiniLama.filter((id) => !terlihat.has(id)).length;
+    const kembaliUtama = utamaDicentang.filter((id) => cabangLama.has(id)).length;
+
+    const pernyataan: D1PreparedStatement[] = [
+      c.env.DB.prepare(
+        "DELETE FROM siswa_kelas_hari WHERE hari = ? AND kelas_id = ?",
+      ).bind(hari, kelasId),
+    ];
+    for (let i = 0; i < utamaDicentang.length; i += 50) {
+      const potongan = utamaDicentang.slice(i, i + 50);
+      const tanda = potongan.map(() => "?").join(", ");
+      pernyataan.push(
+        c.env.DB.prepare(
+          `DELETE FROM siswa_kelas_hari WHERE hari = ? AND siswa_id IN (${tanda})`,
+        ).bind(hari, ...potongan),
+      );
+    }
+    const sisip = cabangBaru.map((id) =>
+      c.env.DB.prepare(
+        `INSERT INTO siswa_kelas_hari (siswa_id, hari, kelas_id)
+         VALUES (?, ?, ?)
+         ON CONFLICT(siswa_id, hari) DO UPDATE SET
+           kelas_id = excluded.kelas_id, updated_at = datetime('now')`,
+      ).bind(id, hari, kelasId),
+    );
+    for (let i = 0; i < pernyataan.length; i += 100) {
+      await c.env.DB.batch(pernyataan.slice(i, i + 100));
+    }
+    for (let i = 0; i < sisip.length; i += 100) {
+      await c.env.DB.batch(sisip.slice(i, i + 100));
+    }
+
+    const namaHari = NAMA_HARI[hari - 1];
+    const ringkas: string[] = [];
+    if (masuk > 0) ringkas.push(`${masuk} siswa cabang masuk`);
+    if (pindahCabang > 0) ringkas.push(`${pindahCabang} siswa pindah cabang`);
+    if (keluar > 0) ringkas.push(`${keluar} siswa kembali ke kelas utama`);
+    if (kembaliUtama > 0) {
+      ringkas.push(`${kembaliUtama} anggota utama kembali ikut kelas ini`);
+    }
+    return c.json({
+      ok: true,
+      kelas: { id: kelas.id, nama: kelas.nama },
+      hari,
+      nama_hari: namaHari,
+      cabang_ids: cabangBaru,
+      total_cabang: cabangBaru.length,
+      masuk,
+      pindah_cabang: pindahCabang,
+      keluar,
+      kembali_utama: kembaliUtama,
+      message:
+        ringkas.length > 0
+          ? `Anggota hari ${namaHari} di "${kelas.nama}" disimpan: ${ringkas.join(", ")}. Sekarang ${cabangBaru.length} siswa cabang.`
+          : `Anggota hari ${namaHari} di "${kelas.nama}" tidak berubah (${cabangBaru.length} siswa cabang).`,
+    });
+  },
+);
+
+// Daftar siswa efektif satu kelas pada satu hari/tanggal: anggota utama
+// aktif yang hari itu tidak cabang keluar, ditambah siswa cabang masuk.
+// Dipakai absensi/jadwal tahap berikutnya.
+app.get(
+  "/api/kelas/:id/efektif",
+  requireAuth,
+  requireCabangSiap(),
+  async (c) => {
+    const kelasId = Number(c.req.param("id"));
+    const kelas = await ambilKelasAtau404(c, kelasId);
+    if (!kelas) {
+      return c.json({ ok: false, message: "Kelas/kelompok tidak ditemukan." }, 404);
+    }
+    const tanggal = (c.req.query("tanggal") ?? "").trim();
+    let hari: number | null;
+    if (tanggal) {
+      if (!tanggalValid(tanggal)) {
+        return c.json(
+          { ok: false, message: "Tanggal harus berformat YYYY-MM-DD, contoh 2026-12-17." },
+          400,
+        );
+      }
+      hari = hariDariTanggal(tanggal);
+    } else if (c.req.query("hari")) {
+      hari = hariDariNilai(c.req.query("hari"));
+      if (hari === null) {
+        return c.json(
+          { ok: false, message: "Hari tidak valid. Gunakan angka 1 (Senin) sampai 7 (Minggu)." },
+          400,
+        );
+      }
+    } else {
+      hari = hariIniJakarta();
+    }
+    const result = await c.env.DB.prepare(
+      `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
+              k.nama AS kelas_nama, s.aktif, h.kelas_id AS cabang_kelas_id
+       FROM siswa s
+       LEFT JOIN kelas k ON k.id = s.kelas_id
+       LEFT JOIN siswa_kelas_hari h ON h.siswa_id = s.id AND h.hari = ?
+       WHERE s.aktif = 1 AND (
+         (s.kelas_id = ? AND (h.kelas_id IS NULL OR h.kelas_id = ?))
+         OR (h.kelas_id = ? AND (s.kelas_id IS NULL OR s.kelas_id <> ?))
+       )
+       ORDER BY s.nama COLLATE NOCASE`,
+    )
+      .bind(hari, kelasId, kelasId, kelasId, kelasId)
+      .all<SiswaAnggotaRow & { cabang_kelas_id: number | null }>();
+    const siswa = (result.results ?? []).map((row) => ({
+      id: row.id,
+      nis: row.nis,
+      nisn: row.nisn,
+      nama: row.nama,
+      jenis_kelamin: row.jenis_kelamin,
+      aktif: row.aktif === 1,
+      sumber: row.kelas_id === kelasId ? "utama" : "cabang",
+      kelas_utama_id: row.kelas_id,
+      kelas_utama_nama: row.kelas_nama,
+    }));
+    return c.json({
+      ok: true,
+      kelas: { id: kelas.id, nama: kelas.nama, aktif: kelas.aktif === 1 },
+      hari,
+      nama_hari: NAMA_HARI[hari - 1],
+      tanggal: tanggal || null,
+      siswa,
+      total: siswa.length,
+      total_utama: siswa.filter((s) => s.sumber === "utama").length,
+      total_cabang: siswa.filter((s) => s.sumber === "cabang").length,
     });
   },
 );
@@ -1320,8 +1846,20 @@ type UstadzRow = {
   aktif: number;
 };
 
-function siswaPublik(row: SiswaRow) {
-  return { ...row, aktif: row.aktif === 1 };
+function siswaPublik(row: SiswaRow & { cabang?: ReturnType<typeof cabangPublik> }) {
+  const { cabang, ...sisa } = row;
+  return { ...sisa, aktif: row.aktif === 1, cabang: cabang ?? [] };
+}
+
+async function lampirkanCabangSiswa(
+  db: D1Database,
+  rows: SiswaRow[],
+): Promise<Array<SiswaRow & { cabang: ReturnType<typeof cabangPublik> }>> {
+  if (rows.length === 0 || !(await cabangSiap(db))) {
+    return rows.map((row) => ({ ...row, cabang: [] }));
+  }
+  const peta = await ambilSemuaCabang(db);
+  return rows.map((row) => ({ ...row, cabang: cabangPublik(peta.get(row.id)) }));
 }
 
 function ustadzPublik(row: UstadzRow) {
@@ -1390,9 +1928,10 @@ app.get("/api/siswa", requireAuth, async (c) => {
   )
     .bind(...bind, perHalaman, offset)
     .all<SiswaRow>();
+  const denganCabang = await lampirkanCabangSiswa(c.env.DB, result.results ?? []);
   return c.json({
     ok: true,
-    siswa: (result.results ?? []).map(siswaPublik),
+    siswa: denganCabang.map(siswaPublik),
     paginasi: hasilPaginasi(totalRow?.jumlah ?? 0, halaman, perHalaman),
   });
 });
@@ -1405,7 +1944,8 @@ async function daftarSiswaSemua(c: Context<{ Bindings: Env; Variables: Variables
   )
     .bind(...bind)
     .all<SiswaRow>();
-  return (result.results ?? []).map(siswaPublik);
+  const denganCabang = await lampirkanCabangSiswa(c.env.DB, result.results ?? []);
+  return denganCabang.map(siswaPublik);
 }
 
 app.get(
@@ -1602,7 +2142,14 @@ app.delete("/api/siswa/:id", requireAuth, requireRole(...PERAN_TULIS), async (c)
     .bind(id)
     .first<{ id: number; nama: string }>();
   if (!ada) return c.json({ ok: false, message: "Data siswa tidak ditemukan." }, 404);
-  await c.env.DB.prepare("DELETE FROM siswa WHERE id = ?").bind(id).run();
+  const pernyataan = [];
+  if (await cabangSiap(c.env.DB)) {
+    pernyataan.push(
+      c.env.DB.prepare("DELETE FROM siswa_kelas_hari WHERE siswa_id = ?").bind(id),
+    );
+  }
+  pernyataan.push(c.env.DB.prepare("DELETE FROM siswa WHERE id = ?").bind(id));
+  await c.env.DB.batch(pernyataan);
   return c.json({ ok: true, message: `Data siswa "${ada.nama}" dihapus.` });
 });
 
@@ -2198,6 +2745,451 @@ app.post(
       message: `Import selesai: ${ditambah} ustadz ditambah, ${diperbarui} diperbarui, ${gagal.length} gagal.`,
     });
   },
+);
+
+// ===== Siswa Non Muqim: daftar centang + absensi kehadiran =====
+
+const MAKS_NON_MUQIM = 1000;
+const PESAN_SQL_0002 =
+  "Menu Siswa Non Muqim belum siap. Jalankan dulu isi file migrations/0002_non_muqim.sql sekali di D1 Console, lalu muat ulang halaman ini.";
+
+async function nonMuqimSiap(db: D1Database): Promise<boolean> {
+  const [kolom, tabel] = await Promise.all([
+    db
+      .prepare("SELECT name FROM pragma_table_info('siswa') WHERE name = 'non_muqim'")
+      .first<{ name: string }>(),
+    db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'absensi_non_muqim'",
+      )
+      .first<{ name: string }>(),
+  ]);
+  return Boolean(kolom && tabel);
+}
+
+function requireNonMuqimSiap() {
+  return async (c: Context<{ Bindings: Env; Variables: Variables }>, next: Next) => {
+    if (!(await nonMuqimSiap(c.env.DB))) {
+      return c.json({ ok: false, kode: "sql_0002_belum", message: PESAN_SQL_0002 }, 503);
+    }
+    await next();
+  };
+}
+
+const requireMenuNonMuqim = requireMenu("non_muqim", "Siswa Non Muqim");
+
+type SiswaNonMuqimRow = {
+  id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_id: number | null;
+  kelas_nama: string | null;
+  aktif: number;
+  non_muqim: number;
+};
+
+app.get(
+  "/api/non-muqim/daftar",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireMenuNonMuqim,
+  requireNonMuqimSiap(),
+  async (c) => {
+    const saring = (c.req.query("saring") ?? "semua").trim().toLowerCase();
+    if (!["semua", "non_muqim", "bukan"].includes(saring)) {
+      return c.json(
+        {
+          ok: false,
+          message: "Saringan tidak dikenal. Gunakan semua, non_muqim, atau bukan.",
+        },
+        400,
+      );
+    }
+    const cari = (c.req.query("cari") ?? "").trim().slice(0, 100);
+    const where: string[] = [];
+    const bind: unknown[] = [];
+    if (saring === "non_muqim") where.push("s.non_muqim = 1");
+    else if (saring === "bukan") where.push("s.non_muqim = 0");
+    if (cari) {
+      where.push(
+        "(s.nama LIKE ? ESCAPE '\\' OR s.nis LIKE ? ESCAPE '\\' OR s.nisn LIKE ? ESCAPE '\\')",
+      );
+      const pola = `%${escapeLike(cari)}%`;
+      bind.push(pola, pola, pola);
+    }
+    const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const [daftar, terpilih] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
+                k.nama AS kelas_nama, s.aktif, s.non_muqim
+         FROM siswa s LEFT JOIN kelas k ON k.id = s.kelas_id
+         ${whereSql}
+         ORDER BY s.non_muqim DESC, s.aktif DESC, k.nama COLLATE NOCASE, s.nama COLLATE NOCASE
+         LIMIT ?`,
+      )
+        .bind(...bind, MAKS_NON_MUQIM)
+        .all<SiswaNonMuqimRow>(),
+      c.env.DB.prepare("SELECT id FROM siswa WHERE non_muqim = 1 ORDER BY nama COLLATE NOCASE")
+        .all<{ id: number }>(),
+    ]);
+    const siswa = (daftar.results ?? []).map((row) => ({
+      id: row.id,
+      nis: row.nis,
+      nisn: row.nisn,
+      nama: row.nama,
+      jenis_kelamin: row.jenis_kelamin,
+      kelas_id: row.kelas_id,
+      kelas_nama: row.kelas_nama,
+      aktif: row.aktif === 1,
+      non_muqim: row.non_muqim === 1,
+    }));
+    return c.json({
+      ok: true,
+      siswa,
+      non_muqim_ids: (terpilih.results ?? []).map((row) => row.id),
+      total: siswa.length,
+    });
+  },
+);
+
+app.put(
+  "/api/non-muqim/daftar",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireMenuNonMuqim,
+  requireNonMuqimSiap(),
+  async (c) => {
+    const body = await readJson(c);
+    const mentah = body?.siswa_ids;
+    if (!Array.isArray(mentah)) {
+      return c.json({ ok: false, message: "Daftar siswa terpilih tidak valid." }, 400);
+    }
+    if (mentah.length > MAKS_NON_MUQIM) {
+      return c.json(
+        {
+          ok: false,
+          message: `Terlalu banyak siswa dipilih. Maksimal ${MAKS_NON_MUQIM} siswa sekali simpan.`,
+        },
+        400,
+      );
+    }
+    const terpilih: number[] = [];
+    const terlihat = new Set<number>();
+    for (const nilai of mentah) {
+      const id = Number(nilai);
+      if (!Number.isInteger(id) || id < 1) {
+        return c.json(
+          { ok: false, message: "Ada ID siswa yang tidak valid dalam pilihan." },
+          400,
+        );
+      }
+      if (!terlihat.has(id)) {
+        terlihat.add(id);
+        terpilih.push(id);
+      }
+    }
+    const ada = new Set<number>();
+    for (let i = 0; i < terpilih.length; i += 50) {
+      const potongan = terpilih.slice(i, i + 50);
+      const tanda = potongan.map(() => "?").join(", ");
+      const rows = await c.env.DB.prepare(`SELECT id FROM siswa WHERE id IN (${tanda})`)
+        .bind(...potongan)
+        .all<{ id: number }>();
+      for (const row of rows.results ?? []) ada.add(row.id);
+    }
+    if (ada.size !== terpilih.length) {
+      const hilang = terpilih.filter((id) => !ada.has(id));
+      return c.json(
+        {
+          ok: false,
+          message: `Siswa dengan ID ${hilang.join(", ")} tidak ditemukan. Muat ulang daftar lalu coba lagi.`,
+        },
+        400,
+      );
+    }
+    const lama = await c.env.DB.prepare("SELECT id FROM siswa WHERE non_muqim = 1")
+      .all<{ id: number }>();
+    const lamaIds = new Set((lama.results ?? []).map((row) => row.id));
+    const masuk = terpilih.filter((id) => !lamaIds.has(id)).length;
+    const keluar = [...lamaIds].filter((id) => !terlihat.has(id)).length;
+
+    const pernyataan = [
+      c.env.DB.prepare(
+        "UPDATE siswa SET non_muqim = 0, updated_at = datetime('now') WHERE non_muqim = 1",
+      ),
+    ];
+    for (let i = 0; i < terpilih.length; i += 50) {
+      const potongan = terpilih.slice(i, i + 50);
+      const tanda = potongan.map(() => "?").join(", ");
+      pernyataan.push(
+        c.env.DB.prepare(
+          `UPDATE siswa SET non_muqim = 1, updated_at = datetime('now') WHERE id IN (${tanda})`,
+        ).bind(...potongan),
+      );
+    }
+    await c.env.DB.batch(pernyataan);
+
+    const ringkas: string[] = [];
+    if (masuk > 0) ringkas.push(`${masuk} siswa menjadi non muqim`);
+    if (keluar > 0) ringkas.push(`${keluar} siswa bukan non muqim lagi`);
+    return c.json({
+      ok: true,
+      non_muqim_ids: terpilih,
+      total_non_muqim: terpilih.length,
+      masuk,
+      keluar,
+      message:
+        ringkas.length > 0
+          ? `Daftar siswa non muqim disimpan: ${ringkas.join(", ")}. Sekarang ${terpilih.length} siswa.`
+          : `Daftar siswa non muqim tidak berubah (${terpilih.length} siswa).`,
+    });
+  },
+);
+
+type BarisAbsensiRow = {
+  siswa_id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_nama: string | null;
+  status: string | null;
+  keterangan: string | null;
+};
+
+app.get(
+  "/api/non-muqim/absensi",
+  requireAuth,
+  requireMenuNonMuqim,
+  requireNonMuqimSiap(),
+  async (c) => {
+    const tanggal = (c.req.query("tanggal") ?? "").trim();
+    if (!tanggal || !tanggalValid(tanggal)) {
+      return c.json(
+        { ok: false, message: "Tanggal harus berformat YYYY-MM-DD, contoh 2026-12-15." },
+        400,
+      );
+    }
+    const result = await c.env.DB.prepare(
+      `SELECT s.id AS siswa_id, s.nis, s.nisn, s.nama, s.jenis_kelamin,
+              k.nama AS kelas_nama, a.status, a.keterangan
+       FROM siswa s
+       LEFT JOIN kelas k ON k.id = s.kelas_id
+       LEFT JOIN absensi_non_muqim a ON a.siswa_id = s.id AND a.tanggal = ?
+       WHERE s.non_muqim = 1 AND s.aktif = 1
+       ORDER BY k.nama COLLATE NOCASE, s.nama COLLATE NOCASE
+       LIMIT ?`,
+    )
+      .bind(tanggal, MAKS_NON_MUQIM)
+      .all<BarisAbsensiRow>();
+    const baris = result.results ?? [];
+    const ringkasan = { hadir: 0, sakit: 0, izin: 0, alpa: 0, belum: 0 };
+    for (const row of baris) {
+      if (row.status === "H") ringkasan.hadir += 1;
+      else if (row.status === "S") ringkasan.sakit += 1;
+      else if (row.status === "I") ringkasan.izin += 1;
+      else if (row.status === "A") ringkasan.alpa += 1;
+      else ringkasan.belum += 1;
+    }
+    return c.json({ ok: true, tanggal, baris, ringkasan, total: baris.length });
+  },
+);
+
+app.put(
+  "/api/non-muqim/absensi",
+  requireAuth,
+  requireMenuNonMuqim,
+  requireNonMuqimSiap(),
+  async (c) => {
+    const body = await readJson(c);
+    const tanggal = typeof body?.tanggal === "string" ? body.tanggal.trim() : "";
+    if (!tanggal || !tanggalValid(tanggal)) {
+      return c.json(
+        { ok: false, message: "Tanggal harus berformat YYYY-MM-DD, contoh 2026-12-15." },
+        400,
+      );
+    }
+    const mentah = body?.baris;
+    if (!Array.isArray(mentah) || mentah.length === 0) {
+      return c.json(
+        { ok: false, message: "Belum ada baris absensi yang dipilih untuk disimpan." },
+        400,
+      );
+    }
+    if (mentah.length > MAKS_NON_MUQIM) {
+      return c.json(
+        {
+          ok: false,
+          message: `Terlalu banyak baris absensi. Maksimal ${MAKS_NON_MUQIM} baris sekali simpan.`,
+        },
+        400,
+      );
+    }
+    type Isian = { siswa_id: number; status: string; keterangan: string | null };
+    const isian: Isian[] = [];
+    const terlihat = new Set<number>();
+    for (const item of mentah) {
+      const siswaId = Number((item as JsonBody)?.siswa_id);
+      const status =
+        typeof (item as JsonBody)?.status === "string"
+          ? ((item as JsonBody).status as string).trim().toUpperCase()
+          : "";
+      if (!Number.isInteger(siswaId) || siswaId < 1) {
+        return c.json({ ok: false, message: "Ada ID siswa yang tidak valid." }, 400);
+      }
+      if (!["H", "S", "I", "A"].includes(status)) {
+        return c.json(
+          { ok: false, message: "Status absensi harus H, S, I, atau A." },
+          400,
+        );
+      }
+      if (terlihat.has(siswaId)) {
+        return c.json(
+          { ok: false, message: "Ada siswa yang muncul dua kali dalam absensi." },
+          400,
+        );
+      }
+      terlihat.add(siswaId);
+      isian.push({
+        siswa_id: siswaId,
+        status,
+        keterangan: teksOpsional((item as JsonBody)?.keterangan, 200),
+      });
+    }
+    // Satu query untuk memastikan semua siswa memang non muqim aktif.
+    const berhak = await c.env.DB.prepare(
+      "SELECT id FROM siswa WHERE non_muqim = 1 AND aktif = 1",
+    ).all<{ id: number }>();
+    const berhakIds = new Set((berhak.results ?? []).map((row) => row.id));
+    const tidakBerhak = isian.filter((item) => !berhakIds.has(item.siswa_id));
+    if (tidakBerhak.length > 0) {
+      return c.json(
+        {
+          ok: false,
+          message:
+            "Ada siswa yang bukan non muqim aktif dalam absensi ini. Muat ulang halaman lalu coba lagi.",
+        },
+        400,
+      );
+    }
+    const pernyataan = isian.map((item) =>
+      c.env.DB.prepare(
+        `INSERT INTO absensi_non_muqim (siswa_id, tanggal, status, keterangan)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(siswa_id, tanggal) DO UPDATE SET
+           status = excluded.status,
+           keterangan = excluded.keterangan,
+           updated_at = datetime('now')`,
+      ).bind(item.siswa_id, tanggal, item.status, item.keterangan),
+    );
+    for (let i = 0; i < pernyataan.length; i += 100) {
+      await c.env.DB.batch(pernyataan.slice(i, i + 100));
+    }
+    const ringkasan = { hadir: 0, sakit: 0, izin: 0, alpa: 0 };
+    for (const item of isian) {
+      if (item.status === "H") ringkasan.hadir += 1;
+      else if (item.status === "S") ringkasan.sakit += 1;
+      else if (item.status === "I") ringkasan.izin += 1;
+      else ringkasan.alpa += 1;
+    }
+    return c.json({
+      ok: true,
+      tanggal,
+      tersimpan: isian.length,
+      ringkasan,
+      message: `Absensi non muqim ${tanggal} disimpan: ${ringkasan.hadir} hadir, ${ringkasan.sakit} sakit, ${ringkasan.izin} izin, ${ringkasan.alpa} alpa.`,
+    });
+  },
+);
+
+type RekapNonMuqimRow = {
+  siswa_id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_nama: string | null;
+  hadir: number;
+  sakit: number;
+  izin: number;
+  alpa: number;
+  total: number;
+};
+
+function bulanValid(bulan: string): boolean {
+  if (!/^\d{4}-\d{2}$/.test(bulan)) return false;
+  const angka = Number(bulan.slice(5, 7));
+  return angka >= 1 && angka <= 12;
+}
+
+async function ambilRekapNonMuqim(db: D1Database, bulan: string) {
+  const result = await db
+    .prepare(
+      `SELECT s.id AS siswa_id, s.nis, s.nisn, s.nama, s.jenis_kelamin,
+              k.nama AS kelas_nama,
+              SUM(CASE WHEN a.status = 'H' THEN 1 ELSE 0 END) AS hadir,
+              SUM(CASE WHEN a.status = 'S' THEN 1 ELSE 0 END) AS sakit,
+              SUM(CASE WHEN a.status = 'I' THEN 1 ELSE 0 END) AS izin,
+              SUM(CASE WHEN a.status = 'A' THEN 1 ELSE 0 END) AS alpa,
+              COUNT(a.id) AS total
+       FROM siswa s
+       LEFT JOIN kelas k ON k.id = s.kelas_id
+       LEFT JOIN absensi_non_muqim a
+         ON a.siswa_id = s.id AND substr(a.tanggal, 1, 7) = ?
+       WHERE s.non_muqim = 1 AND s.aktif = 1
+       GROUP BY s.id
+       ORDER BY k.nama COLLATE NOCASE, s.nama COLLATE NOCASE
+       LIMIT ?`,
+    )
+    .bind(bulan, MAKS_NON_MUQIM)
+    .all<RekapNonMuqimRow>();
+  return (result.results ?? []).map((row) => ({
+    ...row,
+    persen_hadir:
+      row.total > 0 ? Math.round((row.hadir / row.total) * 1000) / 10 : null,
+  }));
+}
+
+async function balasRekapNonMuqim(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+) {
+  const bulan = (c.req.query("bulan") ?? "").trim();
+  if (!bulanValid(bulan)) {
+    return c.json(
+      { ok: false, message: "Bulan harus berformat YYYY-MM, contoh 2026-12." },
+      400,
+    );
+  }
+  const rekap = await ambilRekapNonMuqim(c.env.DB, bulan);
+  return c.json({ ok: true, bulan, rekap, total: rekap.length });
+}
+
+app.get(
+  "/api/non-muqim/rekap",
+  requireAuth,
+  requireMenuNonMuqim,
+  requireNonMuqimSiap(),
+  balasRekapNonMuqim,
+);
+
+app.get(
+  "/api/non-muqim/rekap/export-data",
+  requireAuth,
+  requireMenuNonMuqim,
+  requireNonMuqimSiap(),
+  requireFitur("export_excel", "export Excel"),
+  balasRekapNonMuqim,
+);
+
+app.get(
+  "/api/non-muqim/rekap/cetak-data",
+  requireAuth,
+  requireMenuNonMuqim,
+  requireNonMuqimSiap(),
+  requireFitur("cetak", "cetak"),
+  balasRekapNonMuqim,
 );
 
 app.all("/api/*", (c) =>

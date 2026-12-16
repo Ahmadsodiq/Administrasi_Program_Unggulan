@@ -10,6 +10,12 @@ Tahap fondasi (selesai dan sudah live): setup admin pertama, login, peran Admin/
 
 Tahap 2 **tidak memerlukan SQL baru**: semua tabelnya sudah dibuat migrasi `0001_fondasi.sql`. Cukup deploy kode terbaru. Urutan pengisian yang disarankan: buat Kelas/Kelompok dan Mapel/Program dulu di menu Master, baru import siswa dan ustadz agar kolom kelas/mapel di Excel cocok.
 
+**Kelas utama + cabang per hari**: kelas utama siswa diatur lewat tombol **Anggota** tab **Kelas utama**. Bila pada hari tertentu siswa mengikuti kelas lain, atur di tab **Hari tertentu**: pilih hari (Senin–Minggu), centang siswa dari kelas mana pun yang hari itu ikut kelas ini, lalu simpan. Kelas utamanya tidak berubah; lepas centang mengembalikannya ke kelas utama pada hari itu. Satu siswa hanya satu kelas per hari. Daftar anggota dan Data Siswa menampilkan label cabangnya, dan hitungan kelas di Master menampilkan jumlah efektif hari ini. Fitur ini **memerlukan SQL baru satu kali**: jalankan isi `migrations/0003_kelas_cabang.sql` di D1 Console **sebelum** deploy kode fitur ini; sebelum itu tab Hari tertentu menampilkan pesan untuk menjalankan SQL 0003 dan menu lain tetap berjalan. Import Excel siswa tidak menimpa pengaturan cabang.
+
+Untuk tahap absensi/jadwal berikutnya, daftar siswa efektif satu kelas pada satu hari/tanggal diambil dari `GET /api/kelas/:id/efektif?tanggal=YYYY-MM-DD` (atau `?hari=1..7`, 1 = Senin; tanpa parameter berarti hari ini waktu Asia/Jakarta). Responsnya berisi siswa aktif anggota utama yang hari itu tidak cabang keluar (`sumber: "utama"`) ditambah siswa cabang masuk (`sumber: "cabang"`, lengkap dengan kelas utamanya), beserta `total`, `total_utama`, dan `total_cabang`.
+
+**Menu Siswa Non Muqim** (absensi kehadiran khusus siswa non muqim): tombol **Atur Siswa Non Muqim** untuk mencentang daftarnya (admin/pengelola), absensi harian Hadir/Sakit/Izin/Alpa dengan tombol Hadir semua dan keterangan (ustadz boleh mengisi), serta rekap bulanan H/S/I/A + persentase hadir yang bisa diekspor Excel dan dicetak. Menu ini punya saklar sendiri di Pengaturan. Menu ini **memerlukan SQL baru satu kali**: jalankan isi `migrations/0002_non_muqim.sql` di D1 Console **sebelum** deploy kode menu ini. Sebelum SQL itu dijalankan, menu menampilkan pesan untuk menjalankan SQL 0002 dan dashboard menampilkan tanda strip pada hitungan non muqim; menu lain tetap berjalan.
+
 ## Cara pasang
 
 Ikuti urutan ini satu-satu. Jangan loncat, terutama bagian database dan secret.
@@ -89,6 +95,8 @@ Setelah masuk, periksa menu **Pengaturan**: sesuaikan nama aplikasi, nama madras
 
 - **Halaman setup awal tidak muncul dan langsung meminta login:** akun pengguna sudah pernah dibuat. Masuk dengan akun admin tersebut.
 - **Pesan database belum siap:** migrasi `migrations/0001_fondasi.sql` belum dijalankan di D1 Console, atau `database_id` di `wrangler.jsonc` belum diganti.
+- **Menu Siswa Non Muqim meminta SQL 0002:** jalankan isi `migrations/0002_non_muqim.sql` sekali di D1 Console (SQL polos tanpa komentar), lalu muat ulang halaman. Bila muncul error kolom sudah ada, SQL itu sudah pernah dijalankan.
+- **Tab Hari tertentu meminta SQL 0003:** jalankan isi `migrations/0003_kelas_cabang.sql` sekali di D1 Console (SQL polos tanpa komentar), lalu muat ulang halaman.
 - **Pesan JWT_SECRET belum diisi:** tambahkan `JWT_SECRET` sebagai **Secret** di Settings Worker, lalu deploy ulang.
 - **Menu tidak terlihat:** menu sedang dimatikan dari Pengaturan, atau peran akun memang tidak berhak membuka menu itu. Pengaturan hanya untuk Admin.
 - **Build gagal karena file tidak ditemukan:** periksa struktur folder di GitHub. File `src/worker/index.ts`, `src/App.tsx`, dan `index.html` harus berada persis di tempatnya.
@@ -104,7 +112,9 @@ administrasi-unggulan-sore/
 ├── vite.config.ts
 ├── wrangler.jsonc
 ├── migrations/
-│   └── 0001_fondasi.sql
+│   ├── 0001_fondasi.sql
+│   ├── 0002_non_muqim.sql
+│   └── 0003_kelas_cabang.sql
 └── src/
     ├── main.tsx
     ├── App.tsx

@@ -1,4 +1,4 @@
-import type { Siswa, Ustadz } from "./api";
+import type { RekapNonMuqim, Siswa, Ustadz } from "./api";
 
 // Library Excel dimuat malas (dynamic import) agar bundle utama tetap ringan.
 async function muatXlsx() {
@@ -172,6 +172,40 @@ export async function exportUstadz(ustadz: Ustadz[]) {
     [],
   );
   unduhBerkas(blob, "data-ustadz-unggulan-sore.xlsx");
+}
+
+export async function exportRekapNonMuqim(rekap: RekapNonMuqim[], bulan: string) {
+  const blob = await buatBuku(
+    "Rekap Non Muqim",
+    [
+      "No",
+      "Nama Siswa",
+      "NIS",
+      "NISN",
+      "Kelas/Kelompok",
+      "Hadir",
+      "Sakit",
+      "Izin",
+      "Alpa",
+      "Total Tercatat",
+      "Persentase Hadir (%)",
+    ],
+    rekap.map((r, indeks) => [
+      indeks + 1,
+      r.nama,
+      r.nis ?? "",
+      r.nisn ?? "",
+      r.kelas_nama ?? "",
+      r.hadir,
+      r.sakit,
+      r.izin,
+      r.alpa,
+      r.total,
+      r.persen_hadir ?? "",
+    ]),
+    [],
+  );
+  unduhBerkas(blob, `rekap-absensi-non-muqim-${bulan}.xlsx`);
 }
 
 const PETA_KOLOM: Record<string, string> = {

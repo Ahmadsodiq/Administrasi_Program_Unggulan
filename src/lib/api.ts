@@ -16,6 +16,7 @@ export type MenuKey =
   | "master"
   | "jadwal"
   | "absensi"
+  | "non_muqim"
   | "nilai"
   | "persuratan"
   | "pengaturan";
@@ -48,7 +49,27 @@ export type Kelas = {
   wali_kelas: string | null;
   aktif: boolean;
   jumlah_siswa: number;
+  cabang_masuk_hari_ini: number | null;
+  cabang_keluar_hari_ini: number | null;
+  jumlah_efektif_hari_ini: number | null;
 };
+
+export type CabangSiswa = {
+  hari: number;
+  nama_hari: string;
+  kelas_id: number;
+  kelas_nama: string;
+};
+
+export const NAMA_HARI = [
+  "Senin",
+  "Selasa",
+  "Rabu",
+  "Kamis",
+  "Jumat",
+  "Sabtu",
+  "Minggu",
+] as const;
 
 export type Mapel = {
   id: number;
@@ -73,6 +94,7 @@ export type Siswa = {
   alamat: string | null;
   tahun_ajaran: string | null;
   aktif: boolean;
+  cabang: CabangSiswa[];
 };
 
 export type Ustadz = {
@@ -97,6 +119,62 @@ export type SiswaAnggotaKelas = {
   kelas_nama: string | null;
   aktif: boolean;
   anggota: boolean;
+  cabang: CabangSiswa[];
+};
+
+export type SiswaCabangKelas = {
+  id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_id: number | null;
+  kelas_nama: string | null;
+  aktif: boolean;
+  utama_di_sini: boolean;
+  cabang_kelas_id: number | null;
+  cabang_kelas_nama: string | null;
+  cabang_di_sini: boolean;
+};
+
+export type StatusAbsensi = "H" | "S" | "I" | "A";
+
+export type SiswaNonMuqim = {
+  id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_id: number | null;
+  kelas_nama: string | null;
+  aktif: boolean;
+  non_muqim: boolean;
+};
+
+export type BarisAbsensiNonMuqim = {
+  siswa_id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_nama: string | null;
+  status: StatusAbsensi | null;
+  keterangan: string | null;
+};
+
+export type RekapNonMuqim = {
+  siswa_id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_nama: string | null;
+  hadir: number;
+  sakit: number;
+  izin: number;
+  alpa: number;
+  total: number;
+  persen_hadir: number | null;
 };
 
 export type Paginasi = {
