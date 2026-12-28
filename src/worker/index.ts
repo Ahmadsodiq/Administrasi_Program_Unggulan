@@ -5113,6 +5113,7 @@ type SiswaRaporRow = {
   kelompok_nama: string | null;
   kelas_umum_id: number | null;
   kelas_umum_nama: string | null;
+  wali_kelas_umum: string | null;
   aktif: number;
 };
 
@@ -5125,8 +5126,8 @@ async function rosterKelompokRapor(
   const kelasUmumAda = await kelasUmumSiap(db);
   const cabangAda = await cabangSiap(db);
   const pilihUmum = kelasUmumAda
-    ? "s.kelas_umum_id, ku.nama AS kelas_umum_nama,"
-    : "NULL AS kelas_umum_id, NULL AS kelas_umum_nama,";
+    ? "s.kelas_umum_id, ku.nama AS kelas_umum_nama, ku.wali_kelas AS wali_kelas_umum,"
+    : "NULL AS kelas_umum_id, NULL AS kelas_umum_nama, NULL AS wali_kelas_umum,";
   const joinUmum = kelasUmumAda
     ? "LEFT JOIN kelas_umum ku ON ku.id = s.kelas_umum_id"
     : "";
@@ -5179,7 +5180,8 @@ async function rosterKelasUmumRapor(
     .prepare(
       `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
               k.nama AS kelompok_nama, s.kelas_umum_id,
-              ku.nama AS kelas_umum_nama, s.aktif
+              ku.nama AS kelas_umum_nama, ku.wali_kelas AS wali_kelas_umum,
+              s.aktif
        FROM siswa s
        LEFT JOIN kelas k ON k.id = s.kelas_id
        LEFT JOIN kelas_umum ku ON ku.id = s.kelas_umum_id
@@ -5202,6 +5204,7 @@ function siswaRaporPublik(row: SiswaRaporRow) {
     kelompok_nama: row.kelompok_nama,
     kelas_umum_id: row.kelas_umum_id,
     kelas_umum_nama: row.kelas_umum_nama,
+    wali_kelas_umum: row.wali_kelas_umum,
     aktif: row.aktif === 1,
   };
 }
@@ -5314,17 +5317,18 @@ app.put(
         400,
       );
     }
+    // nama_pembina lama tidak lagi dipakai (tanda tangan rapor memakai wali
+    // kelas kelas umum siswa); kolomnya dibiarkan utuh agar data lama aman.
     await c.env.DB.prepare(
       `INSERT INTO rapor_pengaturan
          (tahun_ajaran, semester, bobot_harian, bobot_ujian, tanggal_mulai,
-          tanggal_akhir, nama_pembina, nama_kepala, tempat)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          tanggal_akhir, nama_kepala, tempat)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (tahun_ajaran, semester) DO UPDATE SET
          bobot_harian = excluded.bobot_harian,
          bobot_ujian = excluded.bobot_ujian,
          tanggal_mulai = excluded.tanggal_mulai,
          tanggal_akhir = excluded.tanggal_akhir,
-         nama_pembina = excluded.nama_pembina,
          nama_kepala = excluded.nama_kepala,
          tempat = excluded.tempat,
          updated_at = datetime('now')`,
@@ -5336,7 +5340,6 @@ app.put(
         bobotUjian,
         tanggalMulai,
         tanggalAkhir,
-        teksOpsional(body.nama_pembina, 160),
         teksOpsional(body.nama_kepala, 160),
         teksOpsional(body.tempat, 80),
       )
@@ -5926,8 +5929,8 @@ app.get(
     if (sumber === "siswa") {
       const kelasUmumAda = await kelasUmumSiap(c.env.DB);
       const pilihUmum = kelasUmumAda
-        ? "s.kelas_umum_id, ku.nama AS kelas_umum_nama,"
-        : "NULL AS kelas_umum_id, NULL AS kelas_umum_nama,";
+        ? "s.kelas_umum_id, ku.nama AS kelas_umum_nama, ku.wali_kelas AS wali_kelas_umum,"
+        : "NULL AS kelas_umum_id, NULL AS kelas_umum_nama, NULL AS wali_kelas_umum,";
       const joinUmum = kelasUmumAda
         ? "LEFT JOIN kelas_umum ku ON ku.id = s.kelas_umum_id"
         : "";

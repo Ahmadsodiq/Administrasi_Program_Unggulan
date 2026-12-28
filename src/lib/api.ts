@@ -368,6 +368,7 @@ export type SiswaRapor = {
   kelompok_nama: string | null;
   kelas_umum_id: number | null;
   kelas_umum_nama: string | null;
+  wali_kelas_umum: string | null;
   aktif: boolean;
 };
 

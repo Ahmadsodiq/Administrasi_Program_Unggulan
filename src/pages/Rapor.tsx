@@ -166,13 +166,13 @@ function cetakDokumenRapor(data: DataCetakRapor) {
         <table class="ttd">
           <tr>
             <td>Orang Tua / Wali</td>
-            <td>Pembina Program Unggulan</td>
+            <td>Wali Kelas</td>
             <td>Kepala Madrasah</td>
           </tr>
           <tr class="ruang"><td></td><td></td><td></td></tr>
           <tr>
             <td>(....................................)</td>
-            <td>${data.pengaturan.nama_pembina ? escapeHtml(data.pengaturan.nama_pembina) : "(....................................)"}</td>
+            <td>${siswa.wali_kelas_umum ? escapeHtml(siswa.wali_kelas_umum) : "(....................................)"}</td>
             <td>${data.pengaturan.nama_kepala ? escapeHtml(data.pengaturan.nama_kepala) : "(....................................)"}</td>
           </tr>
         </table>
@@ -1329,7 +1329,8 @@ function TabCetak({
         mapel yang sudah terisi, rata-rata, kehadiran Sakit/Izin/Alpa dari
         absensi dalam rentang tanggal pengaturan (dihitung unik per tanggal,
         sesi aktif saja), catatan pembina, dan tanda tangan Orang Tua/Wali,
-        Pembina, serta Kepala Madrasah. Sebelum mencetak, kelengkapan nilai
+        Wali Kelas (nama wali kelas umum tiap siswa, diatur di menu Kelas),
+        serta Kepala Madrasah. Sebelum mencetak, kelengkapan nilai
         diperiksa dan dimintakan konfirmasi bila masih ada yang kosong.
       </p>
       {ringkasan ? (
@@ -1373,7 +1374,6 @@ function TabPengaturan({
   const [bobotUjian, setBobotUjian] = useState(String(awal?.bobot_ujian ?? 40));
   const [tanggalMulai, setTanggalMulai] = useState(awal?.tanggal_mulai ?? "");
   const [tanggalAkhir, setTanggalAkhir] = useState(awal?.tanggal_akhir ?? "");
-  const [namaPembina, setNamaPembina] = useState(awal?.nama_pembina ?? "");
   const [namaKepala, setNamaKepala] = useState(awal?.nama_kepala ?? "");
   const [tempat, setTempat] = useState(awal?.tempat ?? "");
   const [menyimpan, setMenyimpan] = useState(false);
@@ -1398,7 +1398,6 @@ function TabPengaturan({
           bobot_ujian: Number(bobotUjian),
           tanggal_mulai: tanggalMulai || null,
           tanggal_akhir: tanggalAkhir || null,
-          nama_pembina: namaPembina.trim() || null,
           nama_kepala: namaKepala.trim() || null,
           tempat: tempat.trim() || null,
         }),
@@ -1421,7 +1420,8 @@ function TabPengaturan({
         Pengaturan disimpan per periode. Mengubah bobot langsung menghitung
         ulang semua nilai akhir periode ini. Rentang tanggal menentukan
         kehadiran Sakit/Izin/Alpa yang tampil di rapor; kosongkan keduanya
-        bila belum ditentukan.
+        bila belum ditentukan. Tanda tangan Wali Kelas di rapor memakai nama
+        wali kelas umum tiap siswa dari menu Kelas, jadi tidak diatur di sini.
       </p>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <div className="grid grid-cols-2 gap-3">
@@ -1471,15 +1471,6 @@ function TabPengaturan({
               onChange={(event) => setTanggalAkhir(event.target.value)}
             />
           </div>
-        </div>
-        <div>
-          <label className={labelClass}>Nama Pembina Program Unggulan</label>
-          <input
-            className={inputClass}
-            value={namaPembina}
-            onChange={(event) => setNamaPembina(event.target.value)}
-            placeholder="Untuk tanda tangan rapor"
-          />
         </div>
         <div>
           <label className={labelClass}>Nama Kepala Madrasah</label>
