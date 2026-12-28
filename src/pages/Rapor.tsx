@@ -15,8 +15,10 @@ import type {
 } from "../lib/api";
 import { exportLegerRapor } from "../lib/excel";
 import {
+  LOGO_KOP_URL,
   PesanError,
   PesanSukses,
+  SKRIP_CETAK,
   cetakTabel,
   inputClass,
   labelClass,
@@ -130,6 +132,7 @@ function cetakDokumenRapor(data: DataCetakRapor) {
         : `<p class="catatan-kecil">Rentang tanggal kehadiran semester belum diatur di menu Rapor &gt; Pengaturan.</p>`;
       return `<section class="rapor${indeks < data.daftar.length - 1 ? " putus" : ""}">
         <div class="kop">
+          <img class="logo" src="${LOGO_KOP_URL}" alt="Logo madrasah">
           <h1>${escapeHtml(data.nama_madrasah)}</h1>
           <h2>LAPORAN HASIL BELAJAR PROGRAM UNGGULAN</h2>
           <p>Tahun Ajaran ${escapeHtml(data.periode.tahun_ajaran)} &middot; Semester ${semesterLabel}</p>
@@ -183,7 +186,10 @@ function cetakDokumenRapor(data: DataCetakRapor) {
   body { font-family: "Times New Roman", Times, serif; color: #000; margin: 0; font-size: 12pt; }
   .rapor { padding: 0; }
   .putus { page-break-after: always; }
-  .kop { text-align: center; border-bottom: 4px double #000; padding-bottom: 8px; margin-bottom: 14px; }
+  .kop { position: relative; text-align: center; border-bottom: 4px double #000;
+    padding: 0 96px 8px; margin-bottom: 14px; min-height: 80px; }
+  .kop img.logo { position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+    width: 80px; height: 80px; object-fit: contain; }
   .kop h1 { font-size: 16pt; margin: 0; text-transform: uppercase; }
   .kop h2 { font-size: 13pt; margin: 4px 0 2px; }
   .kop p { margin: 0; font-size: 11pt; }
@@ -209,7 +215,7 @@ function cetakDokumenRapor(data: DataCetakRapor) {
   @media screen { body { margin: 24px; } .putus { border-bottom: 1px dashed #999; margin-bottom: 32px; padding-bottom: 32px; } }
 </style></head><body>
 ${halaman}
-<script>window.onload = function () { window.print(); };</script>
+${SKRIP_CETAK}
 </body></html>`);
   jendela.document.close();
 }
