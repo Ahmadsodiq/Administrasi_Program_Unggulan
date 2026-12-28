@@ -27,7 +27,8 @@ const MENU_LABEL: Record<MenuKey, string> = {
   jadwal: "Jadwal",
   absensi: "Absensi",
   non_muqim: "Siswa Non Muqim",
-  nilai: "Nilai",
+  nilai: "Nilai (lama)",
+  rapor: "Rapor",
   persuratan: "Persuratan",
   pengaturan: "Pengaturan",
 };
@@ -38,9 +39,10 @@ const FITUR_LABEL: Record<FiturKey, string> = {
   cetak: "Cetak laporan",
 };
 
-// Kunci lama "master" tidak ditampilkan; saklarnya mengikuti Kelas/Kelompok.
+// Kunci lama "master" dan "nilai" tidak ditampilkan: Kelas/Kelompok punya
+// saklar sendiri, dan menu Nilai lama digantikan menu Rapor.
 const MENU_KEYS = (Object.keys(MENU_LABEL) as MenuKey[]).filter(
-  (key) => key !== "master",
+  (key) => key !== "master" && key !== "nilai",
 );
 const FITUR_KEYS = Object.keys(FITUR_LABEL) as FiturKey[];
 

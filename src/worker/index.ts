@@ -45,6 +45,7 @@ const MENU_KEYS = [
   "absensi",
   "non_muqim",
   "nilai",
+  "rapor",
   "persuratan",
   "pengaturan",
 ] as const;
@@ -83,6 +84,7 @@ const DEFAULT_SAKLAR_MENU: SaklarMenu = {
   absensi: true,
   non_muqim: true,
   nilai: true,
+  rapor: true,
   persuratan: true,
   pengaturan: true,
 };
@@ -1343,11 +1345,16 @@ app.delete("/api/kelas/:id", requireAuth, requireRole(...PERAN_TULIS), requireMe
       c.env.DB.prepare("DELETE FROM absensi WHERE kelas_id = ?").bind(id),
     );
   }
+  if (await raporSiap(c.env.DB)) {
+    pernyataan.push(
+      c.env.DB.prepare("DELETE FROM rapor_nilai WHERE kelompok_id = ?").bind(id),
+    );
+  }
   pernyataan.push(c.env.DB.prepare("DELETE FROM kelas WHERE id = ?").bind(id));
   await c.env.DB.batch(pernyataan);
   return c.json({
     ok: true,
-    message: `Kelompok "${ada.nama}" dihapus. Siswa di dalamnya kini belum berkelompok, dan cabang hari tertentu ke kelompok ini ikut dibersihkan.`,
+    message: `Kelompok "${ada.nama}" dihapus. Siswa di dalamnya kini belum berkelompok, cabang hari tertentu ke kelompok ini dan nilai rapor yang diinput lewat kelompok ini ikut dibersihkan.`,
   });
 });
 
@@ -2344,6 +2351,11 @@ app.delete("/api/mapel/:id", requireAuth, requireRole(...PERAN_TULIS), requireMe
       c.env.DB.prepare("DELETE FROM ustadz_mapel WHERE mapel_id = ?").bind(id),
     );
   }
+  if (await raporSiap(c.env.DB)) {
+    pernyataan.push(
+      c.env.DB.prepare("DELETE FROM rapor_nilai WHERE mapel_id = ?").bind(id),
+    );
+  }
   pernyataan.push(
     c.env.DB.prepare(
       (await ustadzMapelSiap(c.env.DB))
@@ -2355,7 +2367,7 @@ app.delete("/api/mapel/:id", requireAuth, requireRole(...PERAN_TULIS), requireMe
   await c.env.DB.batch(pernyataan);
   return c.json({
     ok: true,
-    message: `Mapel/program "${ada.nama}" dihapus. Centangan mapel ini pada ustadz dibersihkan; data ustadz tetap ada.`,
+    message: `Mapel/program "${ada.nama}" dihapus. Centangan mapel ini pada ustadz dan nilai rapor mapel ini dibersihkan; data ustadz tetap ada.`,
   });
 });
 
@@ -2821,6 +2833,12 @@ app.delete("/api/siswa/:id", requireAuth, requireRole(...PERAN_TULIS), async (c)
   if (await absensiSiap(c.env.DB)) {
     pernyataan.push(
       c.env.DB.prepare("DELETE FROM absensi WHERE siswa_id = ?").bind(id),
+    );
+  }
+  if (await raporSiap(c.env.DB)) {
+    pernyataan.push(
+      c.env.DB.prepare("DELETE FROM rapor_nilai WHERE siswa_id = ?").bind(id),
+      c.env.DB.prepare("DELETE FROM rapor_catatan WHERE siswa_id = ?").bind(id),
     );
   }
   pernyataan.push(c.env.DB.prepare("DELETE FROM siswa WHERE id = ?").bind(id));
@@ -4942,6 +4960,1114 @@ app.get(
   requireNonMuqimSiap(),
   requireFitur("cetak", "cetak"),
   balasRekapNonMuqim,
+);
+
+// ===== Menu Rapor Program Unggulan (migrasi 0007) =====
+// Menu Nilai placeholder lama digantikan menu Rapor yang sekalian memuat
+// input nilai. Kunci saklar lama "nilai" dipertahankan di data saklar agar
+// pengaturan lama tidak rusak, tetapi tidak lagi ditampilkan; saklar menu
+// Rapor memakai kunci baru "rapor" (data lama tanpa kunci = aktif).
+// Keputusan desain:
+// - Pengaturan rapor disimpan PER PERIODE (tahun ajaran + semester): bobot
+//   Harian:Ujian, rentang tanggal kehadiran, nama pembina/kepala, tempat.
+// - Nilai akhir tidak disimpan; dihitung saat dibaca dari bobot periode
+//   itu, jadi mengubah bobot langsung menghitung ulang semua nilai akhir.
+// - Satu komponen kosong berarti nilai akhir belum lengkap (null), tidak
+//   pernah dianggap 0. Baris yang dikosongkan seluruhnya dihapus.
+// - Kehadiran rapor diambil dari tabel absensi dalam rentang tanggal
+//   pengaturan, sesi yang saklarnya aktif saja, dihitung unik per tanggal
+//   (tiga sesi dalam sehari tidak dihitung tiga kali). Bila dalam sehari
+//   statusnya berbeda, yang dicatat status terberat: Alpa > Sakit > Izin.
+
+const requireMenuRapor = requireMenu("rapor", "Rapor");
+
+const PESAN_SQL_0007 =
+  "Menu Rapor belum siap. Jalankan dulu isi file migrations/0007_rapor.sql sekali di D1 Console, lalu muat ulang halaman ini. Menu lain tetap dapat digunakan.";
+
+async function raporSiap(db: D1Database): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `SELECT COUNT(*) AS jumlah FROM sqlite_master
+       WHERE type = 'table' AND name IN ('rapor_nilai', 'rapor_catatan', 'rapor_pengaturan')`,
+    )
+    .first<{ jumlah: number }>();
+  return (result?.jumlah ?? 0) === 3;
+}
+
+function requireRaporSiap() {
+  return async (c: Context<{ Bindings: Env; Variables: Variables }>, next: Next) => {
+    if (!(await raporSiap(c.env.DB))) {
+      return c.json({ ok: false, kode: "sql_0007_belum", message: PESAN_SQL_0007 }, 503);
+    }
+    await next();
+  };
+}
+
+type SemesterRapor = "ganjil" | "genap";
+
+type PeriodeRapor = { tahun_ajaran: string; semester: SemesterRapor };
+
+function periodeDariNilai(
+  tahunValue: unknown,
+  semesterValue: unknown,
+): PeriodeRapor | null {
+  const tahun = typeof tahunValue === "string" ? tahunValue.trim() : "";
+  const semester =
+    typeof semesterValue === "string" ? semesterValue.trim().toLowerCase() : "";
+  if (!/^\d{4}\/\d{4}$/.test(tahun)) return null;
+  const [awal, akhir] = tahun.split("/").map(Number);
+  if (akhir !== awal + 1) return null;
+  if (semester !== "ganjil" && semester !== "genap") return null;
+  return { tahun_ajaran: tahun, semester };
+}
+
+const PESAN_PERIODE =
+  "Periode tidak valid. Tahun ajaran berformat 2026/2027 dan semester Ganjil atau Genap.";
+
+type PengaturanRapor = {
+  tahun_ajaran: string;
+  semester: SemesterRapor;
+  bobot_harian: number;
+  bobot_ujian: number;
+  tanggal_mulai: string | null;
+  tanggal_akhir: string | null;
+  nama_pembina: string | null;
+  nama_kepala: string | null;
+  tempat: string | null;
+  tersimpan: boolean;
+};
+
+async function ambilPengaturanRapor(
+  db: D1Database,
+  periode: PeriodeRapor,
+): Promise<PengaturanRapor> {
+  const row = await db
+    .prepare(
+      `SELECT tahun_ajaran, semester, bobot_harian, bobot_ujian, tanggal_mulai,
+              tanggal_akhir, nama_pembina, nama_kepala, tempat
+       FROM rapor_pengaturan WHERE tahun_ajaran = ? AND semester = ?`,
+    )
+    .bind(periode.tahun_ajaran, periode.semester)
+    .first<Omit<PengaturanRapor, "tersimpan">>();
+  if (!row) {
+    return {
+      ...periode,
+      bobot_harian: 60,
+      bobot_ujian: 40,
+      tanggal_mulai: null,
+      tanggal_akhir: null,
+      nama_pembina: null,
+      nama_kepala: null,
+      tempat: null,
+      tersimpan: false,
+    };
+  }
+  return { ...row, tersimpan: true };
+}
+
+function bulatkanSatuDesimal(nilai: number): number {
+  return Math.round(nilai * 10) / 10;
+}
+
+function nilaiAkhirRapor(
+  harian: number | null,
+  ujian: number | null,
+  pengaturan: PengaturanRapor,
+): number | null {
+  if (harian === null || ujian === null) return null;
+  return bulatkanSatuDesimal(
+    (harian * pengaturan.bobot_harian + ujian * pengaturan.bobot_ujian) / 100,
+  );
+}
+
+function predikatRapor(akhir: number | null): string | null {
+  if (akhir === null) return null;
+  if (akhir >= 90) return "A";
+  if (akhir >= 80) return "B";
+  if (akhir >= 70) return "C";
+  return "D";
+}
+
+function deskripsiBawaanRapor(predikat: string | null, mapelNama: string): string {
+  switch (predikat) {
+    case "A":
+      return `Sangat baik dalam mengikuti pembelajaran ${mapelNama}. Pertahankan dan terus tingkatkan.`;
+    case "B":
+      return `Baik dalam mengikuti pembelajaran ${mapelNama}. Tingkatkan lagi ketekunan belajarnya.`;
+    case "C":
+      return `Cukup dalam mengikuti pembelajaran ${mapelNama}. Perlu lebih tekun dan rajin berlatih.`;
+    case "D":
+      return `Perlu bimbingan lebih dalam pembelajaran ${mapelNama}. Terus berlatih dan jangan mudah menyerah.`;
+    default:
+      return "";
+  }
+}
+
+type SiswaRaporRow = {
+  id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelas_id: number | null;
+  kelompok_nama: string | null;
+  kelas_umum_id: number | null;
+  kelas_umum_nama: string | null;
+  aktif: number;
+};
+
+// Daftar siswa aktif satu kelompok: anggota utama + siswa cabang masuk ke
+// kelompok itu pada hari apa pun (berlabel cabang beserta harinya).
+async function rosterKelompokRapor(
+  db: D1Database,
+  kelompokId: number,
+): Promise<Array<SiswaRaporRow & { cabang: boolean; hari_cabang: number[] }>> {
+  const kelasUmumAda = await kelasUmumSiap(db);
+  const cabangAda = await cabangSiap(db);
+  const pilihUmum = kelasUmumAda
+    ? "s.kelas_umum_id, ku.nama AS kelas_umum_nama,"
+    : "NULL AS kelas_umum_id, NULL AS kelas_umum_nama,";
+  const joinUmum = kelasUmumAda
+    ? "LEFT JOIN kelas_umum ku ON ku.id = s.kelas_umum_id"
+    : "";
+  const syaratCabang = cabangAda
+    ? `OR EXISTS (SELECT 1 FROM siswa_kelas_hari h
+                 WHERE h.siswa_id = s.id AND h.kelas_id = ?)`
+    : "";
+  const bind: unknown[] = [kelompokId];
+  if (cabangAda) bind.push(kelompokId);
+  const result = await db
+    .prepare(
+      `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
+              k.nama AS kelompok_nama, ${pilihUmum} s.aktif
+       FROM siswa s
+       LEFT JOIN kelas k ON k.id = s.kelas_id
+       ${joinUmum}
+       WHERE s.aktif = 1 AND (s.kelas_id = ? ${syaratCabang})
+       ORDER BY s.nama COLLATE NOCASE`,
+    )
+    .bind(...bind)
+    .all<SiswaRaporRow>();
+  const rows = result.results ?? [];
+  const hariCabang = new Map<number, number[]>();
+  if (cabangAda && rows.length > 0) {
+    const cabang = await db
+      .prepare(
+        `SELECT siswa_id, hari FROM siswa_kelas_hari
+         WHERE kelas_id = ? ORDER BY hari`,
+      )
+      .bind(kelompokId)
+      .all<{ siswa_id: number; hari: number }>();
+    for (const row of cabang.results ?? []) {
+      const daftar = hariCabang.get(row.siswa_id) ?? [];
+      daftar.push(row.hari);
+      hariCabang.set(row.siswa_id, daftar);
+    }
+  }
+  return rows.map((row) => ({
+    ...row,
+    cabang: row.kelas_id !== kelompokId,
+    hari_cabang: hariCabang.get(row.id) ?? [],
+  }));
+}
+
+async function rosterKelasUmumRapor(
+  db: D1Database,
+  kelasUmumId: number,
+): Promise<SiswaRaporRow[]> {
+  const result = await db
+    .prepare(
+      `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
+              k.nama AS kelompok_nama, s.kelas_umum_id,
+              ku.nama AS kelas_umum_nama, s.aktif
+       FROM siswa s
+       LEFT JOIN kelas k ON k.id = s.kelas_id
+       LEFT JOIN kelas_umum ku ON ku.id = s.kelas_umum_id
+       WHERE s.aktif = 1 AND s.kelas_umum_id = ?
+       ORDER BY s.nama COLLATE NOCASE`,
+    )
+    .bind(kelasUmumId)
+    .all<SiswaRaporRow>();
+  return result.results ?? [];
+}
+
+function siswaRaporPublik(row: SiswaRaporRow) {
+  return {
+    id: row.id,
+    nis: row.nis,
+    nisn: row.nisn,
+    nama: row.nama,
+    jenis_kelamin: row.jenis_kelamin,
+    kelompok_id: row.kelas_id,
+    kelompok_nama: row.kelompok_nama,
+    kelas_umum_id: row.kelas_umum_id,
+    kelas_umum_nama: row.kelas_umum_nama,
+    aktif: row.aktif === 1,
+  };
+}
+
+app.get(
+  "/api/rapor/pilihan",
+  requireAuth,
+  requireMenuRapor,
+  requireRaporSiap(),
+  async (c) => {
+    const kelasUmumAda = await kelasUmumSiap(c.env.DB);
+    const [kelompok, mapel, kelasUmum] = await Promise.all([
+      c.env.DB.prepare(
+        "SELECT id, nama FROM kelas WHERE aktif = 1 ORDER BY nama COLLATE NOCASE",
+      ).all<{ id: number; nama: string }>(),
+      c.env.DB.prepare(
+        "SELECT id, nama, aktif FROM mapel ORDER BY aktif DESC, nama COLLATE NOCASE",
+      ).all<{ id: number; nama: string; aktif: number }>(),
+      kelasUmumAda
+        ? c.env.DB.prepare(
+            "SELECT id, nama FROM kelas_umum WHERE aktif = 1 ORDER BY nama COLLATE NOCASE",
+          ).all<{ id: number; nama: string }>()
+        : Promise.resolve({ results: [] as Array<{ id: number; nama: string }> }),
+    ]);
+    return c.json({
+      ok: true,
+      kelompok: kelompok.results ?? [],
+      mapel: (mapel.results ?? []).map((row) => ({
+        id: row.id,
+        nama: row.nama,
+        aktif: row.aktif === 1,
+      })),
+      kelas_umum: kelasUmum.results ?? [],
+      kelas_umum_siap: kelasUmumAda,
+    });
+  },
+);
+
+app.get(
+  "/api/rapor/pengaturan",
+  requireAuth,
+  requireMenuRapor,
+  requireRaporSiap(),
+  async (c) => {
+    const periode = periodeDariNilai(
+      c.req.query("tahun_ajaran"),
+      c.req.query("semester"),
+    );
+    if (!periode) return c.json({ ok: false, message: PESAN_PERIODE }, 400);
+    const pengaturan = await ambilPengaturanRapor(c.env.DB, periode);
+    return c.json({ ok: true, pengaturan });
+  },
+);
+
+app.put(
+  "/api/rapor/pengaturan",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireMenuRapor,
+  requireRaporSiap(),
+  async (c) => {
+    const body = await readJson(c);
+    if (!body) return c.json({ ok: false, message: "Data tidak valid." }, 400);
+    const periode = periodeDariNilai(body.tahun_ajaran, body.semester);
+    if (!periode) return c.json({ ok: false, message: PESAN_PERIODE }, 400);
+    const bobotHarian = Number(body.bobot_harian);
+    const bobotUjian = Number(body.bobot_ujian);
+    if (
+      !Number.isInteger(bobotHarian) ||
+      !Number.isInteger(bobotUjian) ||
+      bobotHarian < 0 ||
+      bobotHarian > 100 ||
+      bobotUjian < 0 ||
+      bobotUjian > 100 ||
+      bobotHarian + bobotUjian !== 100
+    ) {
+      return c.json(
+        {
+          ok: false,
+          message:
+            "Bobot Harian dan Ujian harus bilangan 0–100 dan jumlahnya tepat 100, contoh 60 dan 40.",
+        },
+        400,
+      );
+    }
+    const tanggalMulai = teksOpsional(body.tanggal_mulai, 10);
+    const tanggalAkhir = teksOpsional(body.tanggal_akhir, 10);
+    if (!tanggalValid(tanggalMulai) || !tanggalValid(tanggalAkhir)) {
+      return c.json(
+        { ok: false, message: "Tanggal kehadiran harus berformat YYYY-MM-DD." },
+        400,
+      );
+    }
+    if (tanggalMulai && tanggalAkhir && tanggalAkhir < tanggalMulai) {
+      return c.json(
+        {
+          ok: false,
+          message: "Tanggal akhir kehadiran tidak boleh sebelum tanggal mulai.",
+        },
+        400,
+      );
+    }
+    if (Boolean(tanggalMulai) !== Boolean(tanggalAkhir)) {
+      return c.json(
+        {
+          ok: false,
+          message:
+            "Rentang tanggal kehadiran diisi keduanya (mulai dan akhir) atau dikosongkan keduanya.",
+        },
+        400,
+      );
+    }
+    await c.env.DB.prepare(
+      `INSERT INTO rapor_pengaturan
+         (tahun_ajaran, semester, bobot_harian, bobot_ujian, tanggal_mulai,
+          tanggal_akhir, nama_pembina, nama_kepala, tempat)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (tahun_ajaran, semester) DO UPDATE SET
+         bobot_harian = excluded.bobot_harian,
+         bobot_ujian = excluded.bobot_ujian,
+         tanggal_mulai = excluded.tanggal_mulai,
+         tanggal_akhir = excluded.tanggal_akhir,
+         nama_pembina = excluded.nama_pembina,
+         nama_kepala = excluded.nama_kepala,
+         tempat = excluded.tempat,
+         updated_at = datetime('now')`,
+    )
+      .bind(
+        periode.tahun_ajaran,
+        periode.semester,
+        bobotHarian,
+        bobotUjian,
+        tanggalMulai,
+        tanggalAkhir,
+        teksOpsional(body.nama_pembina, 160),
+        teksOpsional(body.nama_kepala, 160),
+        teksOpsional(body.tempat, 80),
+      )
+      .run();
+    const pengaturan = await ambilPengaturanRapor(c.env.DB, periode);
+    return c.json({
+      ok: true,
+      pengaturan,
+      message: `Pengaturan rapor ${periode.tahun_ajaran} semester ${periode.semester} tersimpan.`,
+    });
+  },
+);
+
+type NilaiRaporRow = {
+  siswa_id: number;
+  mapel_id: number;
+  kelompok_id: number | null;
+  nilai_harian: number | null;
+  nilai_ujian: number | null;
+  deskripsi: string | null;
+};
+
+app.get(
+  "/api/rapor/nilai",
+  requireAuth,
+  requireMenuRapor,
+  requireRaporSiap(),
+  async (c) => {
+    const periode = periodeDariNilai(
+      c.req.query("tahun_ajaran"),
+      c.req.query("semester"),
+    );
+    if (!periode) return c.json({ ok: false, message: PESAN_PERIODE }, 400);
+    const kelompokId = Number(c.req.query("kelompok_id"));
+    const mapelId = Number(c.req.query("mapel_id"));
+    if (!Number.isInteger(kelompokId) || kelompokId <= 0) {
+      return c.json({ ok: false, message: "Pilih kelompok dulu." }, 400);
+    }
+    if (!Number.isInteger(mapelId) || mapelId <= 0) {
+      return c.json({ ok: false, message: "Pilih mapel dulu." }, 400);
+    }
+    const [kelompok, mapel] = await Promise.all([
+      c.env.DB.prepare("SELECT id, nama FROM kelas WHERE id = ?")
+        .bind(kelompokId)
+        .first<{ id: number; nama: string }>(),
+      c.env.DB.prepare("SELECT id, nama FROM mapel WHERE id = ?")
+        .bind(mapelId)
+        .first<{ id: number; nama: string }>(),
+    ]);
+    if (!kelompok) return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
+    if (!mapel) return c.json({ ok: false, message: "Mapel tidak ditemukan." }, 404);
+    const [pengaturan, roster, nilai] = await Promise.all([
+      ambilPengaturanRapor(c.env.DB, periode),
+      rosterKelompokRapor(c.env.DB, kelompokId),
+      c.env.DB.prepare(
+        `SELECT siswa_id, mapel_id, kelompok_id, nilai_harian, nilai_ujian, deskripsi
+         FROM rapor_nilai
+         WHERE mapel_id = ? AND tahun_ajaran = ? AND semester = ?`,
+      )
+        .bind(mapelId, periode.tahun_ajaran, periode.semester)
+        .all<NilaiRaporRow>(),
+    ]);
+    const nilaiPerSiswa = new Map(
+      (nilai.results ?? []).map((row) => [row.siswa_id, row]),
+    );
+    const baris = roster.map((siswa) => {
+      const tersimpan = nilaiPerSiswa.get(siswa.id);
+      const harian = tersimpan?.nilai_harian ?? null;
+      const ujian = tersimpan?.nilai_ujian ?? null;
+      const akhir = nilaiAkhirRapor(harian, ujian, pengaturan);
+      return {
+        ...siswaRaporPublik(siswa),
+        cabang: siswa.cabang,
+        hari_cabang: siswa.hari_cabang,
+        nama_hari_cabang: siswa.hari_cabang.map((hari) => NAMA_HARI[hari - 1]),
+        nilai_harian: harian,
+        nilai_ujian: ujian,
+        nilai_akhir: akhir,
+        predikat: predikatRapor(akhir),
+        deskripsi: tersimpan?.deskripsi ?? null,
+        kelompok_input_id: tersimpan?.kelompok_id ?? null,
+      };
+    });
+    return c.json({
+      ok: true,
+      periode,
+      kelompok,
+      mapel,
+      pengaturan,
+      baris,
+      total: baris.length,
+    });
+  },
+);
+
+const MAKS_BARIS_RAPOR = 1000;
+
+function nilaiKomponenDari(value: unknown): number | null | undefined {
+  if (value === null || value === undefined || value === "") return null;
+  const angka = Number(value);
+  if (!Number.isFinite(angka) || angka < 0 || angka > 100) return undefined;
+  return bulatkanSatuDesimal(angka);
+}
+
+app.put(
+  "/api/rapor/nilai",
+  requireAuth,
+  requireMenuRapor,
+  requireRaporSiap(),
+  async (c) => {
+    const body = await readJson(c);
+    if (!body) return c.json({ ok: false, message: "Data tidak valid." }, 400);
+    const periode = periodeDariNilai(body.tahun_ajaran, body.semester);
+    if (!periode) return c.json({ ok: false, message: PESAN_PERIODE }, 400);
+    const kelompokId = Number(body.kelompok_id);
+    const mapelId = Number(body.mapel_id);
+    if (!Number.isInteger(kelompokId) || kelompokId <= 0) {
+      return c.json({ ok: false, message: "Pilih kelompok dulu." }, 400);
+    }
+    if (!Number.isInteger(mapelId) || mapelId <= 0) {
+      return c.json({ ok: false, message: "Pilih mapel dulu." }, 400);
+    }
+    if (!Array.isArray(body.baris) || body.baris.length > MAKS_BARIS_RAPOR) {
+      return c.json(
+        { ok: false, message: `Baris nilai tidak valid atau lebih dari ${MAKS_BARIS_RAPOR}.` },
+        400,
+      );
+    }
+    const [kelompok, mapel, roster] = await Promise.all([
+      c.env.DB.prepare("SELECT id, nama FROM kelas WHERE id = ?")
+        .bind(kelompokId)
+        .first<{ id: number; nama: string }>(),
+      c.env.DB.prepare("SELECT id, nama FROM mapel WHERE id = ?")
+        .bind(mapelId)
+        .first<{ id: number; nama: string }>(),
+      rosterKelompokRapor(c.env.DB, kelompokId),
+    ]);
+    if (!kelompok) return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
+    if (!mapel) return c.json({ ok: false, message: "Mapel tidak ditemukan." }, 404);
+    const anggota = new Map(roster.map((siswa) => [siswa.id, siswa]));
+    type BarisNilai = {
+      siswa_id: number;
+      nilai_harian: number | null;
+      nilai_ujian: number | null;
+      deskripsi: string | null;
+    };
+    const bersih: BarisNilai[] = [];
+    const terlihat = new Set<number>();
+    for (const item of body.baris as JsonBody[]) {
+      const siswaId = Number(item?.siswa_id);
+      const siswa = anggota.get(siswaId);
+      if (!siswa) {
+        return c.json(
+          {
+            ok: false,
+            message:
+              "Ada siswa yang bukan anggota utama atau cabang kelompok ini. Muat ulang daftar nilai lalu coba lagi.",
+          },
+          400,
+        );
+      }
+      if (terlihat.has(siswaId)) {
+        return c.json(
+          { ok: false, message: `Siswa ${siswa.nama} muncul dua kali dalam kiriman nilai.` },
+          400,
+        );
+      }
+      terlihat.add(siswaId);
+      const harian = nilaiKomponenDari(item.nilai_harian);
+      const ujian = nilaiKomponenDari(item.nilai_ujian);
+      if (harian === undefined || ujian === undefined) {
+        return c.json(
+          {
+            ok: false,
+            message: `Nilai ${siswa.nama} harus angka 0–100 atau dikosongkan.`,
+          },
+          400,
+        );
+      }
+      bersih.push({
+        siswa_id: siswaId,
+        nilai_harian: harian,
+        nilai_ujian: ujian,
+        deskripsi: teksOpsional(item.deskripsi, 500),
+      });
+    }
+    const pernyataan: D1PreparedStatement[] = [];
+    let tersimpan = 0;
+    let dihapus = 0;
+    for (const baris of bersih) {
+      if (
+        baris.nilai_harian === null &&
+        baris.nilai_ujian === null &&
+        !baris.deskripsi
+      ) {
+        pernyataan.push(
+          c.env.DB.prepare(
+            `DELETE FROM rapor_nilai
+             WHERE siswa_id = ? AND mapel_id = ? AND tahun_ajaran = ? AND semester = ?`,
+          ).bind(baris.siswa_id, mapelId, periode.tahun_ajaran, periode.semester),
+        );
+        dihapus += 1;
+      } else {
+        pernyataan.push(
+          c.env.DB.prepare(
+            `INSERT INTO rapor_nilai
+               (siswa_id, mapel_id, kelompok_id, tahun_ajaran, semester,
+                nilai_harian, nilai_ujian, deskripsi)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (siswa_id, mapel_id, tahun_ajaran, semester) DO UPDATE SET
+               kelompok_id = excluded.kelompok_id,
+               nilai_harian = excluded.nilai_harian,
+               nilai_ujian = excluded.nilai_ujian,
+               deskripsi = excluded.deskripsi,
+               updated_at = datetime('now')`,
+          ).bind(
+            baris.siswa_id,
+            mapelId,
+            kelompokId,
+            periode.tahun_ajaran,
+            periode.semester,
+            baris.nilai_harian,
+            baris.nilai_ujian,
+            baris.deskripsi,
+          ),
+        );
+        tersimpan += 1;
+      }
+    }
+    for (let i = 0; i < pernyataan.length; i += 100) {
+      await c.env.DB.batch(pernyataan.slice(i, i + 100));
+    }
+    return c.json({
+      ok: true,
+      tersimpan,
+      dihapus,
+      message: `Nilai ${mapel.nama} kelompok ${kelompok.nama} tersimpan untuk ${tersimpan} siswa${dihapus > 0 ? `, ${dihapus} baris kosong dibersihkan` : ""}.`,
+    });
+  },
+);
+
+async function rosterSumberRapor(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+  sumber: string,
+  id: number,
+): Promise<
+  | { nama: string; roster: SiswaRaporRow[] }
+  | { error: string; status: 400 | 404 | 503 }
+> {
+  if (sumber === "kelompok") {
+    const kelompok = await c.env.DB.prepare("SELECT id, nama FROM kelas WHERE id = ?")
+      .bind(id)
+      .first<{ id: number; nama: string }>();
+    if (!kelompok) return { error: "Kelompok tidak ditemukan.", status: 404 };
+    return { nama: kelompok.nama, roster: await rosterKelompokRapor(c.env.DB, id) };
+  }
+  if (sumber === "kelas_umum") {
+    if (!(await kelasUmumSiap(c.env.DB))) {
+      return { error: PESAN_SQL_0005, status: 503 };
+    }
+    const kelasUmum = await c.env.DB.prepare(
+      "SELECT id, nama FROM kelas_umum WHERE id = ?",
+    )
+      .bind(id)
+      .first<{ id: number; nama: string }>();
+    if (!kelasUmum) return { error: "Kelas umum tidak ditemukan.", status: 404 };
+    return { nama: kelasUmum.nama, roster: await rosterKelasUmumRapor(c.env.DB, id) };
+  }
+  return { error: "Sumber daftar harus kelompok atau kelas_umum.", status: 400 };
+}
+
+app.get(
+  "/api/rapor/catatan",
+  requireAuth,
+  requireMenuRapor,
+  requireRaporSiap(),
+  async (c) => {
+    const periode = periodeDariNilai(
+      c.req.query("tahun_ajaran"),
+      c.req.query("semester"),
+    );
+    if (!periode) return c.json({ ok: false, message: PESAN_PERIODE }, 400);
+    const sumber = (c.req.query("sumber") ?? "").trim();
+    const id = Number(c.req.query("id"));
+    if (!Number.isInteger(id) || id <= 0) {
+      return c.json({ ok: false, message: "Pilih kelompok atau kelas umum dulu." }, 400);
+    }
+    const hasil = await rosterSumberRapor(c, sumber, id);
+    if ("error" in hasil) {
+      return c.json({ ok: false, message: hasil.error }, hasil.status);
+    }
+    const catatan = await c.env.DB.prepare(
+      `SELECT siswa_id, catatan FROM rapor_catatan
+       WHERE tahun_ajaran = ? AND semester = ?`,
+    )
+      .bind(periode.tahun_ajaran, periode.semester)
+      .all<{ siswa_id: number; catatan: string }>();
+    const catatanPerSiswa = new Map(
+      (catatan.results ?? []).map((row) => [row.siswa_id, row.catatan]),
+    );
+    const baris = hasil.roster.map((siswa) => ({
+      ...siswaRaporPublik(siswa),
+      catatan: catatanPerSiswa.get(siswa.id) ?? "",
+    }));
+    return c.json({
+      ok: true,
+      periode,
+      sumber,
+      id,
+      nama: hasil.nama,
+      baris,
+      total: baris.length,
+    });
+  },
+);
+
+app.put(
+  "/api/rapor/catatan",
+  requireAuth,
+  requireMenuRapor,
+  requireRaporSiap(),
+  async (c) => {
+    const body = await readJson(c);
+    if (!body) return c.json({ ok: false, message: "Data tidak valid." }, 400);
+    const periode = periodeDariNilai(body.tahun_ajaran, body.semester);
+    if (!periode) return c.json({ ok: false, message: PESAN_PERIODE }, 400);
+    if (!Array.isArray(body.baris) || body.baris.length > MAKS_BARIS_RAPOR) {
+      return c.json(
+        { ok: false, message: `Baris catatan tidak valid atau lebih dari ${MAKS_BARIS_RAPOR}.` },
+        400,
+      );
+    }
+    const ids = (body.baris as JsonBody[]).map((item) => Number(item?.siswa_id));
+    if (ids.some((id) => !Number.isInteger(id) || id <= 0)) {
+      return c.json({ ok: false, message: "Ada siswa yang tidak valid dalam kiriman catatan." }, 400);
+    }
+    if (new Set(ids).size !== ids.length) {
+      return c.json({ ok: false, message: "Ada siswa yang muncul dua kali dalam kiriman catatan." }, 400);
+    }
+    const adaSiswa = new Set<number>();
+    for (let i = 0; i < ids.length; i += 100) {
+      const potongan = ids.slice(i, i + 100);
+      if (potongan.length === 0) continue;
+      const result = await c.env.DB.prepare(
+        `SELECT id FROM siswa WHERE id IN (${potongan.map(() => "?").join(",")})`,
+      )
+        .bind(...potongan)
+        .all<{ id: number }>();
+      for (const row of result.results ?? []) adaSiswa.add(row.id);
+    }
+    const hilang = ids.find((id) => !adaSiswa.has(id));
+    if (hilang !== undefined) {
+      return c.json(
+        { ok: false, message: "Ada siswa yang tidak ditemukan. Muat ulang daftar catatan lalu coba lagi." },
+        400,
+      );
+    }
+    const pernyataan: D1PreparedStatement[] = [];
+    let tersimpan = 0;
+    let dihapus = 0;
+    for (const item of body.baris as JsonBody[]) {
+      const siswaId = Number(item.siswa_id);
+      const catatan = teksOpsional(item.catatan, 1000);
+      if (!catatan) {
+        pernyataan.push(
+          c.env.DB.prepare(
+            `DELETE FROM rapor_catatan
+             WHERE siswa_id = ? AND tahun_ajaran = ? AND semester = ?`,
+          ).bind(siswaId, periode.tahun_ajaran, periode.semester),
+        );
+        dihapus += 1;
+      } else {
+        pernyataan.push(
+          c.env.DB.prepare(
+            `INSERT INTO rapor_catatan (siswa_id, tahun_ajaran, semester, catatan)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (siswa_id, tahun_ajaran, semester) DO UPDATE SET
+               catatan = excluded.catatan, updated_at = datetime('now')`,
+          ).bind(siswaId, periode.tahun_ajaran, periode.semester, catatan),
+        );
+        tersimpan += 1;
+      }
+    }
+    for (let i = 0; i < pernyataan.length; i += 100) {
+      await c.env.DB.batch(pernyataan.slice(i, i + 100));
+    }
+    return c.json({
+      ok: true,
+      tersimpan,
+      dihapus,
+      message: `Catatan pembina tersimpan untuk ${tersimpan} siswa${dihapus > 0 ? `, ${dihapus} catatan kosong dibersihkan` : ""}.`,
+    });
+  },
+);
+
+type MapelLeger = { id: number; nama: string; aktif: boolean };
+
+async function ambilLegerRapor(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+  periode: PeriodeRapor,
+  sumber: string,
+  id: number,
+) {
+  const hasil = await rosterSumberRapor(c, sumber, id);
+  if ("error" in hasil) return hasil;
+  const [pengaturan, mapelResult, nilaiResult] = await Promise.all([
+    ambilPengaturanRapor(c.env.DB, periode),
+    c.env.DB.prepare(
+      "SELECT id, nama, aktif FROM mapel ORDER BY aktif DESC, nama COLLATE NOCASE",
+    ).all<{ id: number; nama: string; aktif: number }>(),
+    c.env.DB.prepare(
+      `SELECT siswa_id, mapel_id, kelompok_id, nilai_harian, nilai_ujian, deskripsi
+       FROM rapor_nilai WHERE tahun_ajaran = ? AND semester = ?`,
+    )
+      .bind(periode.tahun_ajaran, periode.semester)
+      .all<NilaiRaporRow>(),
+  ]);
+  const nilaiPerSiswaMapel = new Map<string, NilaiRaporRow>();
+  const mapelBerisi = new Set<number>();
+  for (const row of nilaiResult.results ?? []) {
+    nilaiPerSiswaMapel.set(`${row.siswa_id}:${row.mapel_id}`, row);
+    mapelBerisi.add(row.mapel_id);
+  }
+  // Kolom leger: semua mapel aktif, ditambah mapel nonaktif yang masih
+  // punya nilai pada periode ini agar nilainya tidak hilang dari leger.
+  const mapel: MapelLeger[] = (mapelResult.results ?? [])
+    .filter((row) => row.aktif === 1 || mapelBerisi.has(row.id))
+    .map((row) => ({ id: row.id, nama: row.nama, aktif: row.aktif === 1 }));
+  const mapelAktif = mapel.filter((item) => item.aktif);
+  let siswaBelumLengkap = 0;
+  let selKosong = 0;
+  const baris = hasil.roster.map((siswa) => {
+    const nilai: Record<string, number | null> = {};
+    const akhirLengkap: number[] = [];
+    let belum = 0;
+    for (const item of mapel) {
+      const tersimpan = nilaiPerSiswaMapel.get(`${siswa.id}:${item.id}`);
+      const akhir = tersimpan
+        ? nilaiAkhirRapor(tersimpan.nilai_harian, tersimpan.nilai_ujian, pengaturan)
+        : null;
+      nilai[String(item.id)] = akhir;
+      if (akhir !== null) akhirLengkap.push(akhir);
+      if (item.aktif && akhir === null) belum += 1;
+    }
+    if (belum > 0) siswaBelumLengkap += 1;
+    selKosong += belum;
+    return {
+      ...siswaRaporPublik(siswa),
+      nilai,
+      rata_rata:
+        akhirLengkap.length > 0
+          ? bulatkanSatuDesimal(
+              akhirLengkap.reduce((total, angka) => total + angka, 0) /
+                akhirLengkap.length,
+            )
+          : null,
+      mapel_terisi: akhirLengkap.length,
+      mapel_belum: belum,
+    };
+  });
+  return {
+    nama: hasil.nama,
+    pengaturan,
+    mapel,
+    baris,
+    kelengkapan: {
+      total_siswa: baris.length,
+      total_mapel_aktif: mapelAktif.length,
+      siswa_belum_lengkap: siswaBelumLengkap,
+      sel_kosong: selKosong,
+      lengkap: selKosong === 0,
+    },
+  };
+}
+
+async function balasLegerRapor(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+) {
+  const periode = periodeDariNilai(
+    c.req.query("tahun_ajaran"),
+    c.req.query("semester"),
+  );
+  if (!periode) return c.json({ ok: false, message: PESAN_PERIODE }, 400);
+  const sumber = (c.req.query("sumber") ?? "").trim();
+  const id = Number(c.req.query("id"));
+  if (!Number.isInteger(id) || id <= 0) {
+    return c.json({ ok: false, message: "Pilih kelompok atau kelas umum dulu." }, 400);
+  }
+  const leger = await ambilLegerRapor(c, periode, sumber, id);
+  if ("error" in leger) {
+    return c.json({ ok: false, message: leger.error }, leger.status);
+  }
+  return c.json({ ok: true, periode, sumber, id, ...leger, total: leger.baris.length });
+}
+
+app.get("/api/rapor/leger", requireAuth, requireMenuRapor, requireRaporSiap(), balasLegerRapor);
+app.get(
+  "/api/rapor/leger/export-data",
+  requireAuth,
+  requireMenuRapor,
+  requireRaporSiap(),
+  requireFitur("export_excel", "export Excel"),
+  balasLegerRapor,
+);
+app.get(
+  "/api/rapor/leger/cetak-data",
+  requireAuth,
+  requireMenuRapor,
+  requireRaporSiap(),
+  requireFitur("cetak", "cetak"),
+  balasLegerRapor,
+);
+
+async function kehadiranRapor(
+  db: D1Database,
+  pengaturan: PengaturanRapor,
+  siswaIds: number[],
+): Promise<Map<number, { sakit: number; izin: number; alpa: number }>> {
+  const hasil = new Map<number, { sakit: number; izin: number; alpa: number }>();
+  if (
+    !pengaturan.tanggal_mulai ||
+    !pengaturan.tanggal_akhir ||
+    siswaIds.length === 0 ||
+    !(await absensiSiap(db))
+  ) {
+    return hasil;
+  }
+  const pengaturanUmum = await readPengaturan(db);
+  const saklarSesi = parseSaklarSesi(pengaturanUmum.saklar_sesi_absensi);
+  const sesiAktif = SESI_KEYS.filter((sesi) => saklarSesi[sesi]);
+  if (sesiAktif.length === 0) return hasil;
+  for (let i = 0; i < siswaIds.length; i += 100) {
+    const potongan = siswaIds.slice(i, i + 100);
+    const result = await db
+      .prepare(
+        `SELECT siswa_id,
+                SUM(CASE WHEN status_hari = 'S' THEN 1 ELSE 0 END) AS sakit,
+                SUM(CASE WHEN status_hari = 'I' THEN 1 ELSE 0 END) AS izin,
+                SUM(CASE WHEN status_hari = 'A' THEN 1 ELSE 0 END) AS alpa
+         FROM (
+           SELECT siswa_id, tanggal,
+                  CASE MAX(CASE status
+                             WHEN 'A' THEN 3 WHEN 'S' THEN 2
+                             WHEN 'I' THEN 1 ELSE 0 END)
+                    WHEN 3 THEN 'A' WHEN 2 THEN 'S' WHEN 1 THEN 'I'
+                    ELSE 'H' END AS status_hari
+           FROM absensi
+           WHERE tanggal BETWEEN ? AND ?
+             AND sesi IN (${sesiAktif.map(() => "?").join(",")})
+             AND siswa_id IN (${potongan.map(() => "?").join(",")})
+           GROUP BY siswa_id, tanggal
+         )
+         GROUP BY siswa_id`,
+      )
+      .bind(pengaturan.tanggal_mulai, pengaturan.tanggal_akhir, ...sesiAktif, ...potongan)
+      .all<{ siswa_id: number; sakit: number; izin: number; alpa: number }>();
+    for (const row of result.results ?? []) {
+      hasil.set(row.siswa_id, {
+        sakit: row.sakit,
+        izin: row.izin,
+        alpa: row.alpa,
+      });
+    }
+  }
+  return hasil;
+}
+
+app.get(
+  "/api/rapor/cetak",
+  requireAuth,
+  requireMenuRapor,
+  requireRaporSiap(),
+  requireFitur("cetak", "cetak"),
+  async (c) => {
+    const periode = periodeDariNilai(
+      c.req.query("tahun_ajaran"),
+      c.req.query("semester"),
+    );
+    if (!periode) return c.json({ ok: false, message: PESAN_PERIODE }, 400);
+    const sumber = (c.req.query("sumber") ?? "").trim();
+    const id = Number(c.req.query("id"));
+    if (!Number.isInteger(id) || id <= 0) {
+      return c.json({ ok: false, message: "Pilih siswa, kelompok, atau kelas umum dulu." }, 400);
+    }
+    let roster: SiswaRaporRow[];
+    let namaSumber: string;
+    if (sumber === "siswa") {
+      const kelasUmumAda = await kelasUmumSiap(c.env.DB);
+      const pilihUmum = kelasUmumAda
+        ? "s.kelas_umum_id, ku.nama AS kelas_umum_nama,"
+        : "NULL AS kelas_umum_id, NULL AS kelas_umum_nama,";
+      const joinUmum = kelasUmumAda
+        ? "LEFT JOIN kelas_umum ku ON ku.id = s.kelas_umum_id"
+        : "";
+      const siswa = await c.env.DB.prepare(
+        `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
+                k.nama AS kelompok_nama, ${pilihUmum} s.aktif
+         FROM siswa s
+         LEFT JOIN kelas k ON k.id = s.kelas_id
+         ${joinUmum}
+         WHERE s.id = ?`,
+      )
+        .bind(id)
+        .first<SiswaRaporRow>();
+      if (!siswa) return c.json({ ok: false, message: "Siswa tidak ditemukan." }, 404);
+      roster = [siswa];
+      namaSumber = siswa.nama;
+    } else {
+      const hasil = await rosterSumberRapor(c, sumber, id);
+      if ("error" in hasil) {
+        return c.json({ ok: false, message: hasil.error }, hasil.status);
+      }
+      roster = hasil.roster;
+      namaSumber = hasil.nama;
+    }
+    const pengaturanUmum = await readPengaturan(c.env.DB);
+    const [pengaturan, mapelResult, nilaiResult, catatanResult] = await Promise.all([
+      ambilPengaturanRapor(c.env.DB, periode),
+      c.env.DB.prepare(
+        "SELECT id, nama, aktif FROM mapel ORDER BY aktif DESC, nama COLLATE NOCASE",
+      ).all<{ id: number; nama: string; aktif: number }>(),
+      c.env.DB.prepare(
+        `SELECT siswa_id, mapel_id, kelompok_id, nilai_harian, nilai_ujian, deskripsi
+         FROM rapor_nilai WHERE tahun_ajaran = ? AND semester = ?`,
+      )
+        .bind(periode.tahun_ajaran, periode.semester)
+        .all<NilaiRaporRow>(),
+      c.env.DB.prepare(
+        `SELECT siswa_id, catatan FROM rapor_catatan
+         WHERE tahun_ajaran = ? AND semester = ?`,
+      )
+        .bind(periode.tahun_ajaran, periode.semester)
+        .all<{ siswa_id: number; catatan: string }>(),
+    ]);
+    const mapelPerId = new Map(
+      (mapelResult.results ?? []).map((row) => [
+        row.id,
+        { id: row.id, nama: row.nama, aktif: row.aktif === 1 },
+      ]),
+    );
+    const mapelAktif = [...mapelPerId.values()].filter((item) => item.aktif);
+    const nilaiPerSiswa = new Map<number, NilaiRaporRow[]>();
+    for (const row of nilaiResult.results ?? []) {
+      const daftar = nilaiPerSiswa.get(row.siswa_id) ?? [];
+      daftar.push(row);
+      nilaiPerSiswa.set(row.siswa_id, daftar);
+    }
+    const catatanPerSiswa = new Map(
+      (catatanResult.results ?? []).map((row) => [row.siswa_id, row.catatan]),
+    );
+    const rentangAda = Boolean(pengaturan.tanggal_mulai && pengaturan.tanggal_akhir);
+    const kehadiran = await kehadiranRapor(
+      c.env.DB,
+      pengaturan,
+      roster.map((siswa) => siswa.id),
+    );
+    let siswaBelumLengkap = 0;
+    let selKosong = 0;
+    const daftar = roster.map((siswa) => {
+      const barisNilai = (nilaiPerSiswa.get(siswa.id) ?? [])
+        .filter((row) => row.nilai_harian !== null || row.nilai_ujian !== null)
+        .map((row) => {
+          const mapel = mapelPerId.get(row.mapel_id);
+          const akhir = nilaiAkhirRapor(row.nilai_harian, row.nilai_ujian, pengaturan);
+          const predikat = predikatRapor(akhir);
+          return {
+            mapel_id: row.mapel_id,
+            mapel_nama: mapel?.nama ?? "-",
+            mapel_aktif: mapel?.aktif ?? false,
+            nilai_harian: row.nilai_harian,
+            nilai_ujian: row.nilai_ujian,
+            nilai_akhir: akhir,
+            predikat,
+            deskripsi: row.deskripsi,
+            deskripsi_tampil:
+              row.deskripsi || deskripsiBawaanRapor(predikat, mapel?.nama ?? "program ini"),
+          };
+        })
+        .sort((a, b) => a.mapel_nama.localeCompare(b.mapel_nama, "id"));
+      const akhirLengkap = barisNilai
+        .map((row) => row.nilai_akhir)
+        .filter((angka): angka is number => angka !== null);
+      const lengkapPerMapel = new Set(
+        barisNilai.filter((row) => row.nilai_akhir !== null).map((row) => row.mapel_id),
+      );
+      const belum = mapelAktif.filter((item) => !lengkapPerMapel.has(item.id)).length;
+      if (belum > 0) siswaBelumLengkap += 1;
+      selKosong += belum;
+      const hadir = kehadiran.get(siswa.id);
+      return {
+        siswa: siswaRaporPublik(siswa),
+        nilai: barisNilai,
+        rata_rata:
+          akhirLengkap.length > 0
+            ? bulatkanSatuDesimal(
+                akhirLengkap.reduce((total, angka) => total + angka, 0) /
+                  akhirLengkap.length,
+              )
+            : null,
+        kehadiran: rentangAda
+          ? {
+              sakit: hadir?.sakit ?? 0,
+              izin: hadir?.izin ?? 0,
+              alpa: hadir?.alpa ?? 0,
+            }
+          : null,
+        catatan: catatanPerSiswa.get(siswa.id) ?? null,
+        mapel_belum: belum,
+      };
+    });
+    return c.json({
+      ok: true,
+      periode,
+      sumber,
+      id,
+      nama_sumber: namaSumber,
+      nama_madrasah:
+        pengaturanUmum.nama_madrasah ?? DEFAULT_PENGATURAN.nama_madrasah,
+      pengaturan,
+      rentang_kehadiran_ada: rentangAda,
+      daftar,
+      total: daftar.length,
+      kelengkapan: {
+        total_siswa: daftar.length,
+        total_mapel_aktif: mapelAktif.length,
+        siswa_belum_lengkap: siswaBelumLengkap,
+        sel_kosong: selKosong,
+        lengkap: selKosong === 0,
+      },
+    });
+  },
 );
 
 app.all("/api/*", (c) =>

@@ -20,6 +20,7 @@ export type MenuKey =
   | "absensi"
   | "non_muqim"
   | "nilai"
+  | "rapor"
   | "persuratan"
   | "pengaturan";
 
@@ -340,6 +341,119 @@ export type RekapNonMuqim = {
   alpa: number;
   total: number;
   persen_hadir: number | null;
+};
+
+export type SemesterRapor = "ganjil" | "genap";
+
+export type PengaturanRapor = {
+  tahun_ajaran: string;
+  semester: SemesterRapor;
+  bobot_harian: number;
+  bobot_ujian: number;
+  tanggal_mulai: string | null;
+  tanggal_akhir: string | null;
+  nama_pembina: string | null;
+  nama_kepala: string | null;
+  tempat: string | null;
+  tersimpan: boolean;
+};
+
+export type SiswaRapor = {
+  id: number;
+  nis: string | null;
+  nisn: string | null;
+  nama: string;
+  jenis_kelamin: string | null;
+  kelompok_id: number | null;
+  kelompok_nama: string | null;
+  kelas_umum_id: number | null;
+  kelas_umum_nama: string | null;
+  aktif: boolean;
+};
+
+export type BarisNilaiRapor = SiswaRapor & {
+  cabang: boolean;
+  hari_cabang: number[];
+  nama_hari_cabang: string[];
+  nilai_harian: number | null;
+  nilai_ujian: number | null;
+  nilai_akhir: number | null;
+  predikat: string | null;
+  deskripsi: string | null;
+  kelompok_input_id: number | null;
+};
+
+export type PilihanRapor = {
+  ok: boolean;
+  kelompok: Array<{ id: number; nama: string }>;
+  mapel: Array<{ id: number; nama: string; aktif: boolean }>;
+  kelas_umum: Array<{ id: number; nama: string }>;
+  kelas_umum_siap: boolean;
+};
+
+export type BarisCatatanRapor = SiswaRapor & { catatan: string };
+
+export type KelengkapanRapor = {
+  total_siswa: number;
+  total_mapel_aktif: number;
+  siswa_belum_lengkap: number;
+  sel_kosong: number;
+  lengkap: boolean;
+};
+
+export type BarisLegerRapor = SiswaRapor & {
+  nilai: Record<string, number | null>;
+  rata_rata: number | null;
+  mapel_terisi: number;
+  mapel_belum: number;
+};
+
+export type LegerRapor = {
+  ok: boolean;
+  periode: { tahun_ajaran: string; semester: SemesterRapor };
+  sumber: string;
+  id: number;
+  nama: string;
+  pengaturan: PengaturanRapor;
+  mapel: Array<{ id: number; nama: string; aktif: boolean }>;
+  baris: BarisLegerRapor[];
+  kelengkapan: KelengkapanRapor;
+  total: number;
+};
+
+export type NilaiCetakRapor = {
+  mapel_id: number;
+  mapel_nama: string;
+  mapel_aktif: boolean;
+  nilai_harian: number | null;
+  nilai_ujian: number | null;
+  nilai_akhir: number | null;
+  predikat: string | null;
+  deskripsi: string | null;
+  deskripsi_tampil: string;
+};
+
+export type SiswaCetakRapor = {
+  siswa: SiswaRapor;
+  nilai: NilaiCetakRapor[];
+  rata_rata: number | null;
+  kehadiran: { sakit: number; izin: number; alpa: number } | null;
+  catatan: string | null;
+  mapel_belum: number;
+};
+
+export type DataCetakRapor = {
+  ok: boolean;
+  periode: { tahun_ajaran: string; semester: SemesterRapor };
+  sumber: string;
+  id: number;
+  nama_sumber: string;
+  nama_madrasah: string;
+  pengaturan: PengaturanRapor;
+  rentang_kehadiran_ada: boolean;
+  daftar: SiswaCetakRapor[];
+  total: number;
+  kelengkapan: KelengkapanRapor;
 };
 
 export type Paginasi = {

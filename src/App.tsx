@@ -10,6 +10,7 @@ const Master = lazy(() => import("./pages/Master"));
 const KelasUmum = lazy(() => import("./pages/KelasUmum"));
 const NonMuqim = lazy(() => import("./pages/NonMuqim"));
 const Absensi = lazy(() => import("./pages/Absensi"));
+const Rapor = lazy(() => import("./pages/Rapor"));
 const Pengaturan = lazy(() => import("./pages/Pengaturan"));
 const Placeholder = lazy(() => import("./pages/Placeholder"));
 
@@ -72,13 +73,12 @@ const MENU: MenuItem[] = [
     roles: SEMUA_PERAN,
   },
   {
-    key: "nilai",
-    label: "Nilai",
+    // Menu Nilai placeholder lama digantikan menu Rapor yang sekalian
+    // memuat input nilai; kunci saklar lama "nilai" tidak ditampilkan lagi.
+    key: "rapor",
+    label: "Rapor",
     grup: "Operasional",
     roles: SEMUA_PERAN,
-    keterangan:
-      "Nilai siswa per mata pelajaran atau program, rekap nilai, dan cetak hasil belajar.",
-    tahap: "Tahap 4 · Nilai & persuratan",
   },
   {
     key: "persuratan",
@@ -173,10 +173,11 @@ function MenuIcon({ menuKey }: { menuKey: MenuKey }) {
         </svg>
       );
     case "nilai":
+    case "rapor":
       return (
         <svg {...common}>
-          <path d="M5 20V10M12 20V4M19 20v-7" />
-          <path d="M3 20h18" />
+          <path d="M6 3h9l4 4v14H6z" />
+          <path d="M15 3v4h4M9 12h6M9 16h6" />
         </svg>
       );
     case "persuratan":
@@ -363,6 +364,8 @@ function menuDariHash(): MenuKey {
   const hash = window.location.hash.replace(/^#\/?/, "");
   // Tautan lama #/master kini membuka menu Kelompok.
   if (hash === "master") return "kelompok";
+  // Tautan lama #/nilai kini membuka menu Rapor (input nilai ada di sana).
+  if (hash === "nilai") return "rapor";
   return MENU.some((item) => item.key === hash) ? (hash as MenuKey) : "dashboard";
 }
 
@@ -633,6 +636,12 @@ export default function App() {
               <Master />
             ) : menuAktif === "absensi" ? (
               <Absensi
+                user={user}
+                pengaturan={status.pengaturan}
+                saklar={status.saklar}
+              />
+            ) : menuAktif === "rapor" ? (
+              <Rapor
                 user={user}
                 pengaturan={status.pengaturan}
                 saklar={status.saklar}

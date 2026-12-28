@@ -1,5 +1,6 @@
 import { SESI_LABEL } from "./api";
 import type {
+  LegerRapor,
   RekapAbsensi,
   RekapKelasUmumAbsensi,
   RekapNonMuqim,
@@ -426,6 +427,46 @@ export async function exportRekapKelasUmumAbsensi(
   unduhBerkas(
     blob,
     `rekap-absen-kelas-umum-${namaFileAman(data.kelas_umum.nama)}-${data.bulan}.xlsx`,
+  );
+}
+
+export async function exportLegerRapor(data: LegerRapor) {
+  const semesterLabel = data.periode.semester === "ganjil" ? "Ganjil" : "Genap";
+  const sumberLabel = data.sumber === "kelas_umum" ? "Kelas Umum" : "Kelompok";
+  const blob = await buatBuku(
+    "Leger Rapor",
+    [
+      "No",
+      "Nama Siswa",
+      "NIS",
+      "NISN",
+      "Kelas Umum",
+      "Kelompok",
+      ...data.mapel.map((item) => item.nama),
+      "Rata-rata",
+      "Mapel Belum Lengkap",
+    ],
+    data.baris.map((row, indeks) => [
+      indeks + 1,
+      row.nama,
+      row.nis ?? "",
+      row.nisn ?? "",
+      row.kelas_umum_nama ?? "",
+      row.kelompok_nama ?? "",
+      ...data.mapel.map((item) => row.nilai[String(item.id)] ?? ""),
+      row.rata_rata ?? "",
+      row.mapel_belum,
+    ]),
+    [
+      `Leger nilai rapor program unggulan ${sumberLabel} ${data.nama}, tahun ajaran ${data.periode.tahun_ajaran} semester ${semesterLabel}.`,
+      `Nilai akhir dihitung dari bobot Harian ${data.pengaturan.bobot_harian} dan Ujian ${data.pengaturan.bobot_ujian}.`,
+      "Sel kosong berarti nilai belum lengkap (salah satu komponen belum diisi), bukan nilai 0.",
+      "Rata-rata dihitung dari nilai akhir mapel yang sudah lengkap saja.",
+    ],
+  );
+  unduhBerkas(
+    blob,
+    `leger-rapor-${data.sumber === "kelas_umum" ? "kelas-umum" : "kelompok"}-${namaFileAman(data.nama)}-${data.periode.tahun_ajaran.replace("/", "-")}-${data.periode.semester}.xlsx`,
   );
 }
 
