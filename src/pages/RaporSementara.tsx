@@ -120,27 +120,31 @@ function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
           <thead>
             <tr>
               <th rowspan="2" style="width:6%">NO</th>
-              <th rowspan="2" style="width:26%">Mata Pelajaran Program<br>Unggulan</th>
+              <th rowspan="2" style="width:28%">Mata Pelajaran Program<br>Unggulan</th>
               <th rowspan="2" style="width:9%">KKM</th>
               <th colspan="2">Nilai</th>
-              <th rowspan="2" style="width:27%">Keterangan</th>
+              <th rowspan="2" style="width:24%">Keterangan</th>
             </tr>
             <tr>
               <th style="width:10%">Angka</th>
-              <th style="width:21%">Huruf</th>
+              <th style="width:23%">Huruf</th>
             </tr>
           </thead>
           <tbody>${barisNilai}</tbody>
         </table>
         <table class="ttd">
           <tr>
-            <td class="kiri">Orang Tua Siswa</td>
-            <td class="tengah-ttd">Wali Kelas&nbsp;&nbsp;&nbsp;${escapeHtml(siswa.kelas_tampil)}</td>
+            <td class="kiri"></td>
+            <td class="tengah-ttd"></td>
             <td class="kanan">
               Diberikan di : ${escapeHtml(data.tempat)}<br>
-              Tanggal&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;: ${tanggalIndonesia(data.tanggal_diberikan)}<br>
-              Kepala Madrasah
+              Tanggal&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;: ${tanggalIndonesia(data.tanggal_diberikan)}
             </td>
+          </tr>
+          <tr>
+            <td class="kiri">Orang Tua Siswa</td>
+            <td class="tengah-ttd">Wali Kelas&nbsp;&nbsp;&nbsp;${escapeHtml(siswa.kelas_tampil)}</td>
+            <td class="kanan">Kepala Madrasah</td>
           </tr>
           <tr class="ruang"><td></td><td></td><td></td></tr>
           <tr>
@@ -160,38 +164,48 @@ function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
 <html lang="id"><head><meta charset="utf-8">
 <title>Rapor Sementara ${escapeHtml(data.nama_sumber)}</title>
 <style>
-  @page { size: A4 portrait; margin: 12mm 14mm; }
-  body { font-family: "Times New Roman", Times, serif; color: #000; margin: 0; font-size: 12pt; }
+  @page { size: A4 portrait; margin: 10mm 10mm 10mm 20mm; }
+  body { font-family: "Times New Roman", Times, serif; color: #000; margin: 0; font-size: 13pt; }
+  /* Watermark logo madrasah di tengah halaman, di belakang isi. Elemen img
+     position fixed (bukan CSS background) agar tetap tercetak walau
+     "background graphics" mati, dan berulang di setiap halaman cetak
+     massal. left digeser -5mm mengimbangi margin kiri 2cm vs kanan 1cm
+     supaya benar-benar di tengah kertas. */
+  img.watermark { position: fixed; top: 50%; left: calc(50% - 5mm);
+    transform: translate(-50%, -50%); width: 120mm; height: auto;
+    opacity: 0.1; z-index: 0; pointer-events: none; }
+  section.rapor { position: relative; z-index: 1; }
   .putus { page-break-after: always; }
   .kop { position: relative; text-align: center; border-bottom: 2.5px solid #000;
-    padding: 0 92px 6px; margin-bottom: 14px; min-height: 78px; }
-  .kop img.logo { position: absolute; left: 0; top: 2px; width: 78px; height: 78px; object-fit: contain; }
-  .kop h1 { font-size: 15pt; margin: 0; letter-spacing: 0.5px; }
-  .kop h2 { font-size: 14pt; margin: 1px 0 3px; }
+    padding: 0 92px 6px; margin-bottom: 8px; min-height: 82px; }
+  .kop img.logo { position: absolute; left: 0; top: 2px; width: 80px; height: 80px; object-fit: contain; }
+  .kop h1 { font-size: 17pt; margin: 0; letter-spacing: 0.5px; }
+  .kop h2 { font-size: 15.5pt; margin: 1px 0 3px; }
   .kop p { margin: 0; }
-  .kop .alamat { font-size: 9.5pt; font-style: italic; }
-  .kop .kontak { font-size: 9pt; }
-  .kop .kabupaten { font-size: 12.5pt; font-weight: bold; margin-top: 5px; }
-  .kotak-judul { border: 1.5px solid #000; text-align: center; padding: 10px 8px; margin-bottom: 18px; }
-  .kotak-judul p { margin: 2px 0; font-size: 13pt; font-weight: bold; letter-spacing: 0.4px; }
-  table.identitas { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 11.5pt; }
+  .kop .alamat { font-size: 10.5pt; font-style: italic; }
+  .kop .kontak { font-size: 10pt; }
+  .kop .kabupaten { font-size: 13.5pt; font-weight: bold; margin-top: 5px; }
+  .kotak-judul { border: 1.5px solid #000; text-align: center; padding: 10px 8px; margin-bottom: 10px; }
+  .kotak-judul p { margin: 2px 0; font-size: 14.5pt; font-weight: bold; letter-spacing: 0.4px; }
+  table.identitas { width: 100%; border-collapse: collapse; margin-bottom: 8px; font-size: 12.5pt; }
   table.identitas td { padding: 2px 0; vertical-align: top; }
-  table.identitas td.label { width: 15%; }
-  table.identitas td.isi { width: 38%; }
-  table.nilai { width: 100%; border-collapse: collapse; font-size: 11.5pt; }
-  table.nilai th, table.nilai td { border: 1px solid #000; padding: 6px 8px; vertical-align: middle; }
+  table.identitas td.label { width: 17%; }
+  table.identitas td.isi { width: 36%; }
+  table.nilai { width: 100%; border-collapse: collapse; font-size: 12.5pt; }
+  table.nilai th, table.nilai td { border: 1px solid #000; padding: 7px 9px; vertical-align: middle; }
   table.nilai th { text-align: center; }
   table.nilai tbody td { height: 34px; }
   table.nilai td.tengah { text-align: center; }
-  table.ttd { width: 100%; border-collapse: collapse; margin-top: 34px; font-size: 11.5pt; }
+  table.ttd { width: 100%; border-collapse: collapse; margin-top: 36px; font-size: 12.5pt; }
   table.ttd td { vertical-align: top; padding: 0; }
-  table.ttd td.kiri { width: 30%; }
-  table.ttd td.tengah-ttd { width: 34%; }
-  table.ttd td.kanan { width: 36%; }
-  table.ttd tr.ruang td { height: 64px; }
-  .garis-nama { display: inline-block; min-width: 170px; border-bottom: 1.5px solid #000; padding-bottom: 1px; }
+  table.ttd td.kiri { width: 26%; }
+  table.ttd td.tengah-ttd { width: 32%; }
+  table.ttd td.kanan { width: 42%; }
+  table.ttd tr.ruang td { height: 84px; }
+  .garis-nama { display: inline-block; min-width: 150px; border-bottom: 1.5px solid #000; padding-bottom: 1px; }
+  table.ttd td.kanan .garis-nama { min-width: 245px; }
   .garis-kosong { height: 15px; }
-</style></head><body>${halaman}${SKRIP_CETAK}</body></html>`);
+</style></head><body><img class="watermark" src="${LOGO_KOP_URL}" alt="">${halaman}${SKRIP_CETAK}</body></html>`);
   jendela.document.close();
 }
 
