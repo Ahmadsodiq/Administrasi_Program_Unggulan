@@ -4968,12 +4968,18 @@ app.get(
 // pengaturan lama tidak rusak, tetapi tidak lagi ditampilkan; saklar menu
 // Rapor memakai kunci baru "rapor" (data lama tanpa kunci = aktif).
 // Keputusan desain:
-// - Pengaturan rapor disimpan PER PERIODE (tahun ajaran + semester): bobot
-//   Harian:Ujian, rentang tanggal kehadiran, nama pembina/kepala, tempat.
-// - Nilai akhir tidak disimpan; dihitung saat dibaca dari bobot periode
-//   itu, jadi mengubah bobot langsung menghitung ulang semua nilai akhir.
+// - Pengaturan rapor disimpan PER PERIODE (tahun ajaran + semester): saklar
+//   pakai bobot, bobot Harian:Ujian, rentang tanggal kehadiran, nama
+//   pembina/kepala, tempat.
+// - Saklar bobot HIDUP (bawaan): nilai akhir dihitung saat dibaca dari
+//   bobot periode itu, jadi mengubah bobot langsung menghitung ulang semua
+//   nilai akhir. Saklar MATI (nilai sudah matang/fix): nilai akhir diisi
+//   langsung dan disimpan di kolom rapor_nilai.nilai_akhir. Kedua mode
+//   menyimpan datanya sendiri-sendiri; mengganti mode tidak menghapus data
+//   mode lain, dan menyimpan nilai hanya menyentuh kolom mode yang aktif.
 // - Satu komponen kosong berarti nilai akhir belum lengkap (null), tidak
-//   pernah dianggap 0. Baris yang dikosongkan seluruhnya dihapus.
+//   pernah dianggap 0. Baris yang dikosongkan seluruhnya (kedua mode dan
+//   deskripsi) dihapus.
 // - Kehadiran rapor diambil dari tabel absensi dalam rentang tanggal
 //   pengaturan, sesi yang saklarnya aktif saja, dihitung unik per tanggal
 //   (tiga sesi dalam sehari tidak dihitung tiga kali). Bila dalam sehari
@@ -5003,6 +5009,36 @@ function requireRaporSiap() {
   };
 }
 
+// Saklar bobot nilai (migrasi 0009): kolom pakai_bobot di rapor_pengaturan
+// dan nilai_akhir (langsung) di rapor_nilai. Sebelum SQL 0009 dijalankan,
+// menu Rapor tetap jalan persis seperti semula dalam mode bobot; hanya
+// mematikan saklar yang ditolak dengan pesan jelas.
+const PESAN_SQL_0009 =
+  "Saklar bobot nilai belum siap. Jalankan dulu isi file migrations/0009_saklar_bobot.sql sekali di D1 Console, lalu muat ulang halaman ini. Selama SQL itu belum dijalankan, rapor tetap memakai bobot Harian : Ujian seperti semula.";
+
+async function saklarBobotSiap(db: D1Database): Promise<boolean> {
+  const [kolomPengaturan, kolomNilai] = await Promise.all([
+    db
+      .prepare(
+        "SELECT name FROM pragma_table_info('rapor_pengaturan') WHERE name = 'pakai_bobot'",
+      )
+      .first<{ name: string }>(),
+    db
+      .prepare(
+        "SELECT name FROM pragma_table_info('rapor_nilai') WHERE name = 'nilai_akhir'",
+      )
+      .first<{ name: string }>(),
+  ]);
+  return Boolean(kolomPengaturan && kolomNilai);
+}
+
+// Potongan SELECT nilai rapor yang aman sebelum SQL 0009: nilai akhir
+// langsung dibaca sebagai NULL bila kolomnya belum ada.
+function pilihNilaiRapor(saklarSiap: boolean): string {
+  return `siswa_id, mapel_id, kelompok_id, nilai_harian, nilai_ujian,
+          ${saklarSiap ? "nilai_akhir" : "NULL"} AS nilai_akhir_langsung, deskripsi`;
+}
+
 type SemesterRapor = "ganjil" | "genap";
 
 type PeriodeRapor = { tahun_ajaran: string; semester: SemesterRapor };
@@ -5027,6 +5063,8 @@ const PESAN_PERIODE =
 type PengaturanRapor = {
   tahun_ajaran: string;
   semester: SemesterRapor;
+  pakai_bobot: boolean;
+  saklar_bobot_siap: boolean;
   bobot_harian: number;
   bobot_ujian: number;
   tanggal_mulai: string | null;
@@ -5041,17 +5079,26 @@ async function ambilPengaturanRapor(
   db: D1Database,
   periode: PeriodeRapor,
 ): Promise<PengaturanRapor> {
+  const saklarSiap = await saklarBobotSiap(db);
   const row = await db
     .prepare(
-      `SELECT tahun_ajaran, semester, bobot_harian, bobot_ujian, tanggal_mulai,
+      `SELECT tahun_ajaran, semester,
+              ${saklarSiap ? "pakai_bobot" : "1"} AS pakai_bobot,
+              bobot_harian, bobot_ujian, tanggal_mulai,
               tanggal_akhir, nama_pembina, nama_kepala, tempat
        FROM rapor_pengaturan WHERE tahun_ajaran = ? AND semester = ?`,
     )
     .bind(periode.tahun_ajaran, periode.semester)
-    .first<Omit<PengaturanRapor, "tersimpan">>();
+    .first<
+      Omit<PengaturanRapor, "tersimpan" | "pakai_bobot" | "saklar_bobot_siap"> & {
+        pakai_bobot: number;
+      }
+    >();
   if (!row) {
     return {
       ...periode,
+      pakai_bobot: true,
+      saklar_bobot_siap: saklarSiap,
       bobot_harian: 60,
       bobot_ujian: 40,
       tanggal_mulai: null,
@@ -5062,7 +5109,12 @@ async function ambilPengaturanRapor(
       tersimpan: false,
     };
   }
-  return { ...row, tersimpan: true };
+  return {
+    ...row,
+    pakai_bobot: row.pakai_bobot !== 0,
+    saklar_bobot_siap: saklarSiap,
+    tersimpan: true,
+  };
 }
 
 function bulatkanSatuDesimal(nilai: number): number {
@@ -5070,13 +5122,19 @@ function bulatkanSatuDesimal(nilai: number): number {
 }
 
 function nilaiAkhirRapor(
-  harian: number | null,
-  ujian: number | null,
+  nilai: {
+    nilai_harian: number | null;
+    nilai_ujian: number | null;
+    nilai_akhir_langsung: number | null;
+  },
   pengaturan: PengaturanRapor,
 ): number | null {
-  if (harian === null || ujian === null) return null;
+  if (!pengaturan.pakai_bobot) return nilai.nilai_akhir_langsung;
+  if (nilai.nilai_harian === null || nilai.nilai_ujian === null) return null;
   return bulatkanSatuDesimal(
-    (harian * pengaturan.bobot_harian + ujian * pengaturan.bobot_ujian) / 100,
+    (nilai.nilai_harian * pengaturan.bobot_harian +
+      nilai.nilai_ujian * pengaturan.bobot_ujian) /
+      100,
   );
 }
 
@@ -5270,25 +5328,63 @@ app.put(
     if (!body) return c.json({ ok: false, message: "Data tidak valid." }, 400);
     const periode = periodeDariNilai(body.tahun_ajaran, body.semester);
     if (!periode) return c.json({ ok: false, message: PESAN_PERIODE }, 400);
-    const bobotHarian = Number(body.bobot_harian);
-    const bobotUjian = Number(body.bobot_ujian);
-    if (
-      !Number.isInteger(bobotHarian) ||
-      !Number.isInteger(bobotUjian) ||
-      bobotHarian < 0 ||
-      bobotHarian > 100 ||
-      bobotUjian < 0 ||
-      bobotUjian > 100 ||
-      bobotHarian + bobotUjian !== 100
-    ) {
+    // Saklar bobot: tidak dikirim berarti tetap hidup seperti semula.
+    let pakaiBobot = true;
+    if (body.pakai_bobot !== undefined) {
+      if (
+        body.pakai_bobot === true ||
+        body.pakai_bobot === 1 ||
+        body.pakai_bobot === "1"
+      ) {
+        pakaiBobot = true;
+      } else if (
+        body.pakai_bobot === false ||
+        body.pakai_bobot === 0 ||
+        body.pakai_bobot === "0"
+      ) {
+        pakaiBobot = false;
+      } else {
+        return c.json(
+          { ok: false, message: "Saklar Pakai bobot nilai tidak valid." },
+          400,
+        );
+      }
+    }
+    const saklarSiap = await saklarBobotSiap(c.env.DB);
+    if (!pakaiBobot && !saklarSiap) {
+      // Tolak seluruh simpan agar tidak ada pengaturan yang tersimpan
+      // separuh; pengaturan lain tetap bisa disimpan dengan saklar hidup.
       return c.json(
-        {
-          ok: false,
-          message:
-            "Bobot Harian dan Ujian harus bilangan 0–100 dan jumlahnya tepat 100, contoh 60 dan 40.",
-        },
-        400,
+        { ok: false, kode: "sql_0009_belum", message: PESAN_SQL_0009 },
+        503,
       );
+    }
+    const pengaturanLama = await ambilPengaturanRapor(c.env.DB, periode);
+    let bobotHarian = Number(body.bobot_harian);
+    let bobotUjian = Number(body.bobot_ujian);
+    const bobotValid =
+      Number.isInteger(bobotHarian) &&
+      Number.isInteger(bobotUjian) &&
+      bobotHarian >= 0 &&
+      bobotHarian <= 100 &&
+      bobotUjian >= 0 &&
+      bobotUjian <= 100 &&
+      bobotHarian + bobotUjian === 100;
+    if (!bobotValid) {
+      if (pakaiBobot) {
+        return c.json(
+          {
+            ok: false,
+            message:
+              "Bobot Harian dan Ujian harus bilangan 0–100 dan jumlahnya tepat 100, contoh 60 dan 40.",
+          },
+          400,
+        );
+      }
+      // Saklar mati: bobot tidak dipakai, pertahankan bobot lama apa adanya
+      // agar menghidupkan saklar lagi memakai bobot yang sama.
+      bobotHarian = pengaturanLama.bobot_harian;
+      bobotUjian = pengaturanLama.bobot_ujian;
     }
     const tanggalMulai = teksOpsional(body.tanggal_mulai, 10);
     const tanggalAkhir = teksOpsional(body.tanggal_akhir, 10);
@@ -5319,31 +5415,63 @@ app.put(
     }
     // nama_pembina lama tidak lagi dipakai (tanda tangan rapor memakai wali
     // kelas kelas umum siswa); kolomnya dibiarkan utuh agar data lama aman.
-    await c.env.DB.prepare(
-      `INSERT INTO rapor_pengaturan
-         (tahun_ajaran, semester, bobot_harian, bobot_ujian, tanggal_mulai,
-          tanggal_akhir, nama_kepala, tempat)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (tahun_ajaran, semester) DO UPDATE SET
-         bobot_harian = excluded.bobot_harian,
-         bobot_ujian = excluded.bobot_ujian,
-         tanggal_mulai = excluded.tanggal_mulai,
-         tanggal_akhir = excluded.tanggal_akhir,
-         nama_kepala = excluded.nama_kepala,
-         tempat = excluded.tempat,
-         updated_at = datetime('now')`,
-    )
-      .bind(
-        periode.tahun_ajaran,
-        periode.semester,
-        bobotHarian,
-        bobotUjian,
-        tanggalMulai,
-        tanggalAkhir,
-        teksOpsional(body.nama_kepala, 160),
-        teksOpsional(body.tempat, 80),
+    // Sebelum SQL 0009 kolom pakai_bobot belum ada; saklar pasti hidup di
+    // titik ini (mematikan sudah ditolak di atas), jadi simpan seperti lama.
+    if (saklarSiap) {
+      await c.env.DB.prepare(
+        `INSERT INTO rapor_pengaturan
+           (tahun_ajaran, semester, pakai_bobot, bobot_harian, bobot_ujian,
+            tanggal_mulai, tanggal_akhir, nama_kepala, tempat)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (tahun_ajaran, semester) DO UPDATE SET
+           pakai_bobot = excluded.pakai_bobot,
+           bobot_harian = excluded.bobot_harian,
+           bobot_ujian = excluded.bobot_ujian,
+           tanggal_mulai = excluded.tanggal_mulai,
+           tanggal_akhir = excluded.tanggal_akhir,
+           nama_kepala = excluded.nama_kepala,
+           tempat = excluded.tempat,
+           updated_at = datetime('now')`,
       )
-      .run();
+        .bind(
+          periode.tahun_ajaran,
+          periode.semester,
+          pakaiBobot ? 1 : 0,
+          bobotHarian,
+          bobotUjian,
+          tanggalMulai,
+          tanggalAkhir,
+          teksOpsional(body.nama_kepala, 160),
+          teksOpsional(body.tempat, 80),
+        )
+        .run();
+    } else {
+      await c.env.DB.prepare(
+        `INSERT INTO rapor_pengaturan
+           (tahun_ajaran, semester, bobot_harian, bobot_ujian, tanggal_mulai,
+            tanggal_akhir, nama_kepala, tempat)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (tahun_ajaran, semester) DO UPDATE SET
+           bobot_harian = excluded.bobot_harian,
+           bobot_ujian = excluded.bobot_ujian,
+           tanggal_mulai = excluded.tanggal_mulai,
+           tanggal_akhir = excluded.tanggal_akhir,
+           nama_kepala = excluded.nama_kepala,
+           tempat = excluded.tempat,
+           updated_at = datetime('now')`,
+      )
+        .bind(
+          periode.tahun_ajaran,
+          periode.semester,
+          bobotHarian,
+          bobotUjian,
+          tanggalMulai,
+          tanggalAkhir,
+          teksOpsional(body.nama_kepala, 160),
+          teksOpsional(body.tempat, 80),
+        )
+        .run();
+    }
     const pengaturan = await ambilPengaturanRapor(c.env.DB, periode);
     return c.json({
       ok: true,
@@ -5359,6 +5487,7 @@ type NilaiRaporRow = {
   kelompok_id: number | null;
   nilai_harian: number | null;
   nilai_ujian: number | null;
+  nilai_akhir_langsung: number | null;
   deskripsi: string | null;
 };
 
@@ -5391,11 +5520,12 @@ app.get(
     ]);
     if (!kelompok) return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
     if (!mapel) return c.json({ ok: false, message: "Mapel tidak ditemukan." }, 404);
+    const saklarSiap = await saklarBobotSiap(c.env.DB);
     const [pengaturan, roster, nilai] = await Promise.all([
       ambilPengaturanRapor(c.env.DB, periode),
       rosterKelompokRapor(c.env.DB, kelompokId),
       c.env.DB.prepare(
-        `SELECT siswa_id, mapel_id, kelompok_id, nilai_harian, nilai_ujian, deskripsi
+        `SELECT ${pilihNilaiRapor(saklarSiap)}
          FROM rapor_nilai
          WHERE mapel_id = ? AND tahun_ajaran = ? AND semester = ?`,
       )
@@ -5407,16 +5537,18 @@ app.get(
     );
     const baris = roster.map((siswa) => {
       const tersimpan = nilaiPerSiswa.get(siswa.id);
-      const harian = tersimpan?.nilai_harian ?? null;
-      const ujian = tersimpan?.nilai_ujian ?? null;
-      const akhir = nilaiAkhirRapor(harian, ujian, pengaturan);
+      const komponen = {
+        nilai_harian: tersimpan?.nilai_harian ?? null,
+        nilai_ujian: tersimpan?.nilai_ujian ?? null,
+        nilai_akhir_langsung: tersimpan?.nilai_akhir_langsung ?? null,
+      };
+      const akhir = nilaiAkhirRapor(komponen, pengaturan);
       return {
         ...siswaRaporPublik(siswa),
         cabang: siswa.cabang,
         hari_cabang: siswa.hari_cabang,
         nama_hari_cabang: siswa.hari_cabang.map((hari) => NAMA_HARI[hari - 1]),
-        nilai_harian: harian,
-        nilai_ujian: ujian,
+        ...komponen,
         nilai_akhir: akhir,
         predikat: predikatRapor(akhir),
         deskripsi: tersimpan?.deskripsi ?? null,
@@ -5468,7 +5600,8 @@ app.put(
         400,
       );
     }
-    const [kelompok, mapel, roster] = await Promise.all([
+    const saklarSiap = await saklarBobotSiap(c.env.DB);
+    const [kelompok, mapel, roster, pengaturan, nilaiLama] = await Promise.all([
       c.env.DB.prepare("SELECT id, nama FROM kelas WHERE id = ?")
         .bind(kelompokId)
         .first<{ id: number; nama: string }>(),
@@ -5476,14 +5609,30 @@ app.put(
         .bind(mapelId)
         .first<{ id: number; nama: string }>(),
       rosterKelompokRapor(c.env.DB, kelompokId),
+      ambilPengaturanRapor(c.env.DB, periode),
+      c.env.DB.prepare(
+        `SELECT ${pilihNilaiRapor(saklarSiap)}
+         FROM rapor_nilai
+         WHERE mapel_id = ? AND tahun_ajaran = ? AND semester = ?`,
+      )
+        .bind(mapelId, periode.tahun_ajaran, periode.semester)
+        .all<NilaiRaporRow>(),
     ]);
     if (!kelompok) return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
     if (!mapel) return c.json({ ok: false, message: "Mapel tidak ditemukan." }, 404);
     const anggota = new Map(roster.map((siswa) => [siswa.id, siswa]));
+    const lamaPerSiswa = new Map(
+      (nilaiLama.results ?? []).map((row) => [row.siswa_id, row]),
+    );
+    // Hanya kolom mode yang aktif yang dibaca dari kiriman dan diubah;
+    // kolom mode lain dipertahankan persis seperti tersimpan, sehingga
+    // mengganti saklar bolak-balik tidak menghilangkan nilai apa pun.
+    // Kiriman kolom mode nonaktif diabaikan, bukan ditolak.
     type BarisNilai = {
       siswa_id: number;
       nilai_harian: number | null;
       nilai_ujian: number | null;
+      nilai_akhir_langsung: number | null;
       deskripsi: string | null;
     };
     const bersih: BarisNilai[] = [];
@@ -5508,21 +5657,42 @@ app.put(
         );
       }
       terlihat.add(siswaId);
-      const harian = nilaiKomponenDari(item.nilai_harian);
-      const ujian = nilaiKomponenDari(item.nilai_ujian);
-      if (harian === undefined || ujian === undefined) {
-        return c.json(
-          {
-            ok: false,
-            message: `Nilai ${siswa.nama} harus angka 0–100 atau dikosongkan.`,
-          },
-          400,
-        );
+      const lama = lamaPerSiswa.get(siswaId);
+      let harian = lama?.nilai_harian ?? null;
+      let ujian = lama?.nilai_ujian ?? null;
+      let akhirLangsung = lama?.nilai_akhir_langsung ?? null;
+      if (pengaturan.pakai_bobot) {
+        const harianBaru = nilaiKomponenDari(item.nilai_harian);
+        const ujianBaru = nilaiKomponenDari(item.nilai_ujian);
+        if (harianBaru === undefined || ujianBaru === undefined) {
+          return c.json(
+            {
+              ok: false,
+              message: `Nilai ${siswa.nama} harus angka 0–100 atau dikosongkan.`,
+            },
+            400,
+          );
+        }
+        harian = harianBaru;
+        ujian = ujianBaru;
+      } else {
+        const akhirBaru = nilaiKomponenDari(item.nilai_akhir_langsung);
+        if (akhirBaru === undefined) {
+          return c.json(
+            {
+              ok: false,
+              message: `Nilai akhir ${siswa.nama} harus angka 0–100 atau dikosongkan.`,
+            },
+            400,
+          );
+        }
+        akhirLangsung = akhirBaru;
       }
       bersih.push({
         siswa_id: siswaId,
         nilai_harian: harian,
         nilai_ujian: ujian,
+        nilai_akhir_langsung: akhirLangsung,
         deskripsi: teksOpsional(item.deskripsi, 500),
       });
     }
@@ -5533,6 +5703,7 @@ app.put(
       if (
         baris.nilai_harian === null &&
         baris.nilai_ujian === null &&
+        baris.nilai_akhir_langsung === null &&
         !baris.deskripsi
       ) {
         pernyataan.push(
@@ -5542,7 +5713,35 @@ app.put(
           ).bind(baris.siswa_id, mapelId, periode.tahun_ajaran, periode.semester),
         );
         dihapus += 1;
+      } else if (saklarSiap) {
+        pernyataan.push(
+          c.env.DB.prepare(
+            `INSERT INTO rapor_nilai
+               (siswa_id, mapel_id, kelompok_id, tahun_ajaran, semester,
+                nilai_harian, nilai_ujian, nilai_akhir, deskripsi)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (siswa_id, mapel_id, tahun_ajaran, semester) DO UPDATE SET
+               kelompok_id = excluded.kelompok_id,
+               nilai_harian = excluded.nilai_harian,
+               nilai_ujian = excluded.nilai_ujian,
+               nilai_akhir = excluded.nilai_akhir,
+               deskripsi = excluded.deskripsi,
+               updated_at = datetime('now')`,
+          ).bind(
+            baris.siswa_id,
+            mapelId,
+            kelompokId,
+            periode.tahun_ajaran,
+            periode.semester,
+            baris.nilai_harian,
+            baris.nilai_ujian,
+            baris.nilai_akhir_langsung,
+            baris.deskripsi,
+          ),
+        );
+        tersimpan += 1;
       } else {
+        // Sebelum SQL 0009 mode pasti bobot dan kolom nilai_akhir belum ada.
         pernyataan.push(
           c.env.DB.prepare(
             `INSERT INTO rapor_nilai
@@ -5745,13 +5944,14 @@ async function ambilLegerRapor(
 ) {
   const hasil = await rosterSumberRapor(c, sumber, id);
   if ("error" in hasil) return hasil;
+  const saklarSiap = await saklarBobotSiap(c.env.DB);
   const [pengaturan, mapelResult, nilaiResult] = await Promise.all([
     ambilPengaturanRapor(c.env.DB, periode),
     c.env.DB.prepare(
       "SELECT id, nama, aktif FROM mapel ORDER BY aktif DESC, nama COLLATE NOCASE",
     ).all<{ id: number; nama: string; aktif: number }>(),
     c.env.DB.prepare(
-      `SELECT siswa_id, mapel_id, kelompok_id, nilai_harian, nilai_ujian, deskripsi
+      `SELECT ${pilihNilaiRapor(saklarSiap)}
        FROM rapor_nilai WHERE tahun_ajaran = ? AND semester = ?`,
     )
       .bind(periode.tahun_ajaran, periode.semester)
@@ -5778,7 +5978,7 @@ async function ambilLegerRapor(
     for (const item of mapel) {
       const tersimpan = nilaiPerSiswaMapel.get(`${siswa.id}:${item.id}`);
       const akhir = tersimpan
-        ? nilaiAkhirRapor(tersimpan.nilai_harian, tersimpan.nilai_ujian, pengaturan)
+        ? nilaiAkhirRapor(tersimpan, pengaturan)
         : null;
       nilai[String(item.id)] = akhir;
       if (akhir !== null) akhirLengkap.push(akhir);
@@ -5956,13 +6156,14 @@ app.get(
       namaSumber = hasil.nama;
     }
     const pengaturanUmum = await readPengaturan(c.env.DB);
+    const saklarSiap = await saklarBobotSiap(c.env.DB);
     const [pengaturan, mapelResult, nilaiResult, catatanResult] = await Promise.all([
       ambilPengaturanRapor(c.env.DB, periode),
       c.env.DB.prepare(
         "SELECT id, nama, aktif FROM mapel ORDER BY aktif DESC, nama COLLATE NOCASE",
       ).all<{ id: number; nama: string; aktif: number }>(),
       c.env.DB.prepare(
-        `SELECT siswa_id, mapel_id, kelompok_id, nilai_harian, nilai_ujian, deskripsi
+        `SELECT ${pilihNilaiRapor(saklarSiap)}
          FROM rapor_nilai WHERE tahun_ajaran = ? AND semester = ?`,
       )
         .bind(periode.tahun_ajaran, periode.semester)
@@ -6000,10 +6201,14 @@ app.get(
     let selKosong = 0;
     const daftar = roster.map((siswa) => {
       const barisNilai = (nilaiPerSiswa.get(siswa.id) ?? [])
-        .filter((row) => row.nilai_harian !== null || row.nilai_ujian !== null)
+        .filter((row) =>
+          pengaturan.pakai_bobot
+            ? row.nilai_harian !== null || row.nilai_ujian !== null
+            : row.nilai_akhir_langsung !== null,
+        )
         .map((row) => {
           const mapel = mapelPerId.get(row.mapel_id);
-          const akhir = nilaiAkhirRapor(row.nilai_harian, row.nilai_ujian, pengaturan);
+          const akhir = nilaiAkhirRapor(row, pengaturan);
           const predikat = predikatRapor(akhir);
           return {
             mapel_id: row.mapel_id,
@@ -6011,6 +6216,7 @@ app.get(
             mapel_aktif: mapel?.aktif ?? false,
             nilai_harian: row.nilai_harian,
             nilai_ujian: row.nilai_ujian,
+            nilai_akhir_langsung: row.nilai_akhir_langsung,
             nilai_akhir: akhir,
             predikat,
             deskripsi: row.deskripsi,

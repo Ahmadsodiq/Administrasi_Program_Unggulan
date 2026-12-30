@@ -459,8 +459,12 @@ export async function exportLegerRapor(data: LegerRapor) {
     ]),
     [
       `Leger nilai rapor program unggulan ${sumberLabel} ${data.nama}, tahun ajaran ${data.periode.tahun_ajaran} semester ${semesterLabel}.`,
-      `Nilai akhir dihitung dari bobot Harian ${data.pengaturan.bobot_harian} dan Ujian ${data.pengaturan.bobot_ujian}.`,
-      "Sel kosong berarti nilai belum lengkap (salah satu komponen belum diisi), bukan nilai 0.",
+      data.pengaturan.pakai_bobot
+        ? `Nilai akhir dihitung dari bobot Harian ${data.pengaturan.bobot_harian} dan Ujian ${data.pengaturan.bobot_ujian}.`
+        : "Nilai akhir diisi langsung (saklar bobot mati), tanpa perhitungan bobot Harian/Ujian.",
+      data.pengaturan.pakai_bobot
+        ? "Sel kosong berarti nilai belum lengkap (salah satu komponen belum diisi), bukan nilai 0."
+        : "Sel kosong berarti nilai akhir belum diisi, bukan nilai 0.",
       "Rata-rata dihitung dari nilai akhir mapel yang sudah lengkap saja.",
     ],
   );

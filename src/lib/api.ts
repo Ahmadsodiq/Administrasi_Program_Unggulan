@@ -348,6 +348,8 @@ export type SemesterRapor = "ganjil" | "genap";
 export type PengaturanRapor = {
   tahun_ajaran: string;
   semester: SemesterRapor;
+  pakai_bobot: boolean;
+  saklar_bobot_siap: boolean;
   bobot_harian: number;
   bobot_ujian: number;
   tanggal_mulai: string | null;
@@ -378,6 +380,7 @@ export type BarisNilaiRapor = SiswaRapor & {
   nama_hari_cabang: string[];
   nilai_harian: number | null;
   nilai_ujian: number | null;
+  nilai_akhir_langsung: number | null;
   nilai_akhir: number | null;
   predikat: string | null;
   deskripsi: string | null;
@@ -428,6 +431,7 @@ export type NilaiCetakRapor = {
   mapel_aktif: boolean;
   nilai_harian: number | null;
   nilai_ujian: number | null;
+  nilai_akhir_langsung: number | null;
   nilai_akhir: number | null;
   predikat: string | null;
   deskripsi: string | null;
