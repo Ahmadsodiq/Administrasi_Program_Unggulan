@@ -464,6 +464,9 @@ export type DataCetakRapor = {
 
 export type PengaturanRaporSementara = {
   kkm: number;
+  // Id mapel yang saklar tampilnya di Rapor Sementara dimatikan
+  // (kosong = semua mapel aktif tampil).
+  mapel_nonaktif_ids: number[];
   tanggal_tersimpan: string | null;
   tanggal_diberikan: string;
   alamat_kop: string;
@@ -473,7 +476,12 @@ export type PengaturanRaporSementara = {
 export type PilihanRaporSementara = {
   ok: boolean;
   kelompok: Array<{ id: number; nama: string }>;
-  mapel: Array<{ id: number; nama: string; aktif: boolean }>;
+  mapel: Array<{
+    id: number;
+    nama: string;
+    aktif: boolean;
+    tampil_sementara: boolean;
+  }>;
   kelas_umum: Array<{ id: number; nama: string }>;
   kelas_umum_siap: boolean;
   pengaturan: PengaturanRaporSementara;
@@ -488,7 +496,7 @@ export type PilihanRaporSementara = {
 export type DataNilaiRaporSementara = {
   ok: boolean;
   periode: { tahun_ajaran: string; semester: SemesterRapor };
-  kelompok: { id: number; nama: string };
+  kelas_umum: { id: number; nama: string };
   mapel: { id: number; nama: string };
   pengaturan: PengaturanRapor;
   kkm: number;

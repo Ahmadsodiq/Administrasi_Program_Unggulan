@@ -5493,9 +5493,11 @@ type NilaiRaporRow = {
   deskripsi: string | null;
 };
 
-// Daftar nilai satu kelompok+mapel. Dipakai menu Rapor lama dan tab
-// Input Nilai Rapor Sementara: datanya satu sumber (rapor_nilai periode
-// yang sama), jadi input di mana pun tampil di kedua menu.
+// Daftar nilai satu mapel. Menu Rapor lama memilih per kelompok
+// (anggota utama + cabang), tab Input Nilai Rapor Sementara memilih per
+// kelas umum (siswa aktif kelas umum itu urut abjad, kelompok siswa jadi
+// keterangan). Datanya satu sumber (rapor_nilai periode yang sama), jadi
+// input di mana pun tampil di kedua menu.
 async function balasNilaiRapor(
   c: Context<{ Bindings: Env; Variables: Variables }>,
   sementara = false,
@@ -5506,27 +5508,59 @@ async function balasNilaiRapor(
     );
     if (!periode) return c.json({ ok: false, message: PESAN_PERIODE }, 400);
     const kelompokId = Number(c.req.query("kelompok_id"));
+    const kelasUmumId = Number(c.req.query("kelas_umum_id"));
     const mapelId = Number(c.req.query("mapel_id"));
-    if (!Number.isInteger(kelompokId) || kelompokId <= 0) {
+    if (sementara) {
+      if (!Number.isInteger(kelasUmumId) || kelasUmumId <= 0) {
+        return c.json({ ok: false, message: "Pilih kelas umum dulu." }, 400);
+      }
+      if (!(await kelasUmumSiap(c.env.DB))) {
+        return c.json({ ok: false, kode: "sql_0005_belum", message: PESAN_SQL_0005 }, 503);
+      }
+    } else if (!Number.isInteger(kelompokId) || kelompokId <= 0) {
       return c.json({ ok: false, message: "Pilih kelompok dulu." }, 400);
     }
     if (!Number.isInteger(mapelId) || mapelId <= 0) {
       return c.json({ ok: false, message: "Pilih mapel dulu." }, 400);
     }
-    const [kelompok, mapel] = await Promise.all([
-      c.env.DB.prepare("SELECT id, nama FROM kelas WHERE id = ?")
-        .bind(kelompokId)
-        .first<{ id: number; nama: string }>(),
-      c.env.DB.prepare("SELECT id, nama FROM mapel WHERE id = ?")
+    const [kelompok, kelasUmum, mapel] = await Promise.all([
+      sementara
+        ? Promise.resolve(null)
+        : c.env.DB.prepare("SELECT id, nama FROM kelas WHERE id = ?")
+            .bind(kelompokId)
+            .first<{ id: number; nama: string }>(),
+      sementara
+        ? c.env.DB.prepare("SELECT id, nama FROM kelas_umum WHERE id = ?")
+            .bind(kelasUmumId)
+            .first<{ id: number; nama: string }>()
+        : Promise.resolve(null),
+      c.env.DB.prepare("SELECT id, nama, aktif FROM mapel WHERE id = ?")
         .bind(mapelId)
-        .first<{ id: number; nama: string }>(),
+        .first<{ id: number; nama: string; aktif: number }>(),
     ]);
-    if (!kelompok) return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
+    if (!sementara && !kelompok) return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
+    if (sementara && !kelasUmum) return c.json({ ok: false, message: "Kelas umum tidak ditemukan." }, 404);
     if (!mapel) return c.json({ ok: false, message: "Mapel tidak ditemukan." }, 404);
+    if (sementara) {
+      const mati = (await ambilPengaturanRaporSementara(c.env.DB)).mapel_nonaktif_ids;
+      if (mapel.aktif !== 1 || mati.includes(mapelId)) {
+        return c.json(
+          {
+            ok: false,
+            message: `Mapel ${mapel.nama} sedang dimatikan saklarnya di Rapor Sementara, jadi tidak bisa diinput di sini. Hidupkan dulu saklarnya di tab Cetak Rapor.`,
+          },
+          400,
+        );
+      }
+    }
     const saklarSiap = await saklarBobotSiap(c.env.DB);
     const [pengaturan, roster, nilai] = await Promise.all([
       ambilPengaturanRapor(c.env.DB, periode),
-      rosterKelompokRapor(c.env.DB, kelompokId),
+      sementara
+        ? rosterKelasUmumRapor(c.env.DB, kelasUmumId).then((rows) =>
+            rows.map((row) => ({ ...row, cabang: false, hari_cabang: [] as number[] })),
+          )
+        : rosterKelompokRapor(c.env.DB, kelompokId),
       c.env.DB.prepare(
         `SELECT ${pilihNilaiRapor(saklarSiap)}
          FROM rapor_nilai
@@ -5561,8 +5595,8 @@ async function balasNilaiRapor(
     return c.json({
       ok: true,
       periode,
-      kelompok,
-      mapel,
+      ...(sementara ? { kelas_umum: kelasUmum } : { kelompok }),
+      mapel: { id: mapel.id, nama: mapel.nama },
       pengaturan,
       ...(sementara
         ? { kkm: (await ambilPengaturanRaporSementara(c.env.DB)).kkm }
@@ -5589,9 +5623,11 @@ function nilaiKomponenDari(value: unknown): number | null | undefined {
   return bulatkanSatuDesimal(angka);
 }
 
-// Simpan nilai satu kelompok+mapel. Dari Rapor Sementara (sementara=true)
-// deskripsi tidak ikut diisi, jadi deskripsi lama dipertahankan apa adanya
-// dan tidak pernah terhapus oleh simpan dari menu itu.
+// Simpan nilai satu mapel. Rapor lama per kelompok, Rapor Sementara
+// (sementara=true) per kelas umum: deskripsi tidak ikut diisi di sana,
+// jadi deskripsi lama dipertahankan apa adanya dan tidak pernah terhapus
+// oleh simpan dari menu itu; kelompok_id baris lama dipertahankan, baris
+// baru diisi kelompok utama siswa (null bila belum berkelompok).
 async function simpanNilaiRapor(
   c: Context<{ Bindings: Env; Variables: Variables }>,
   sementara = false,
@@ -5601,8 +5637,16 @@ async function simpanNilaiRapor(
     const periode = periodeDariNilai(body.tahun_ajaran, body.semester);
     if (!periode) return c.json({ ok: false, message: PESAN_PERIODE }, 400);
     const kelompokId = Number(body.kelompok_id);
+    const kelasUmumId = Number(body.kelas_umum_id);
     const mapelId = Number(body.mapel_id);
-    if (!Number.isInteger(kelompokId) || kelompokId <= 0) {
+    if (sementara) {
+      if (!Number.isInteger(kelasUmumId) || kelasUmumId <= 0) {
+        return c.json({ ok: false, message: "Pilih kelas umum dulu." }, 400);
+      }
+      if (!(await kelasUmumSiap(c.env.DB))) {
+        return c.json({ ok: false, kode: "sql_0005_belum", message: PESAN_SQL_0005 }, 503);
+      }
+    } else if (!Number.isInteger(kelompokId) || kelompokId <= 0) {
       return c.json({ ok: false, message: "Pilih kelompok dulu." }, 400);
     }
     if (!Number.isInteger(mapelId) || mapelId <= 0) {
@@ -5615,14 +5659,25 @@ async function simpanNilaiRapor(
       );
     }
     const saklarSiap = await saklarBobotSiap(c.env.DB);
-    const [kelompok, mapel, roster, pengaturan, nilaiLama] = await Promise.all([
-      c.env.DB.prepare("SELECT id, nama FROM kelas WHERE id = ?")
-        .bind(kelompokId)
-        .first<{ id: number; nama: string }>(),
-      c.env.DB.prepare("SELECT id, nama FROM mapel WHERE id = ?")
+    const [kelompok, kelasUmum, mapel, roster, pengaturan, nilaiLama] = await Promise.all([
+      sementara
+        ? Promise.resolve(null)
+        : c.env.DB.prepare("SELECT id, nama FROM kelas WHERE id = ?")
+            .bind(kelompokId)
+            .first<{ id: number; nama: string }>(),
+      sementara
+        ? c.env.DB.prepare("SELECT id, nama FROM kelas_umum WHERE id = ?")
+            .bind(kelasUmumId)
+            .first<{ id: number; nama: string }>()
+        : Promise.resolve(null),
+      c.env.DB.prepare("SELECT id, nama, aktif FROM mapel WHERE id = ?")
         .bind(mapelId)
-        .first<{ id: number; nama: string }>(),
-      rosterKelompokRapor(c.env.DB, kelompokId),
+        .first<{ id: number; nama: string; aktif: number }>(),
+      sementara
+        ? rosterKelasUmumRapor(c.env.DB, kelasUmumId).then((rows) =>
+            rows.map((row) => ({ ...row, cabang: false, hari_cabang: [] as number[] })),
+          )
+        : rosterKelompokRapor(c.env.DB, kelompokId),
       ambilPengaturanRapor(c.env.DB, periode),
       c.env.DB.prepare(
         `SELECT ${pilihNilaiRapor(saklarSiap)}
@@ -5632,8 +5687,21 @@ async function simpanNilaiRapor(
         .bind(mapelId, periode.tahun_ajaran, periode.semester)
         .all<NilaiRaporRow>(),
     ]);
-    if (!kelompok) return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
+    if (!sementara && !kelompok) return c.json({ ok: false, message: "Kelompok tidak ditemukan." }, 404);
+    if (sementara && !kelasUmum) return c.json({ ok: false, message: "Kelas umum tidak ditemukan." }, 404);
     if (!mapel) return c.json({ ok: false, message: "Mapel tidak ditemukan." }, 404);
+    if (sementara) {
+      const mati = (await ambilPengaturanRaporSementara(c.env.DB)).mapel_nonaktif_ids;
+      if (mapel.aktif !== 1 || mati.includes(mapelId)) {
+        return c.json(
+          {
+            ok: false,
+            message: `Mapel ${mapel.nama} sedang dimatikan saklarnya di Rapor Sementara, jadi tidak bisa diinput di sini. Hidupkan dulu saklarnya di tab Cetak Rapor.`,
+          },
+          400,
+        );
+      }
+    }
     const anggota = new Map(roster.map((siswa) => [siswa.id, siswa]));
     const lamaPerSiswa = new Map(
       (nilaiLama.results ?? []).map((row) => [row.siswa_id, row]),
@@ -5644,6 +5712,7 @@ async function simpanNilaiRapor(
     // Kiriman kolom mode nonaktif diabaikan, bukan ditolak.
     type BarisNilai = {
       siswa_id: number;
+      kelompok_id: number | null;
       nilai_harian: number | null;
       nilai_ujian: number | null;
       nilai_akhir_langsung: number | null;
@@ -5658,8 +5727,9 @@ async function simpanNilaiRapor(
         return c.json(
           {
             ok: false,
-            message:
-              "Ada siswa yang bukan anggota utama atau cabang kelompok ini. Muat ulang daftar nilai lalu coba lagi.",
+            message: sementara
+              ? "Ada siswa yang bukan siswa aktif kelas umum ini. Muat ulang daftar nilai lalu coba lagi."
+              : "Ada siswa yang bukan anggota utama atau cabang kelompok ini. Muat ulang daftar nilai lalu coba lagi.",
           },
           400,
         );
@@ -5704,6 +5774,13 @@ async function simpanNilaiRapor(
       }
       bersih.push({
         siswa_id: siswaId,
+        // Rapor lama: kelompok yang dipilih. Rapor Sementara: kelompok
+        // baris lama dipertahankan, baris baru mengikuti kelompok utama
+        // siswa (null bila belum berkelompok) agar leger/cetak Rapor lama
+        // tidak berubah gara-gara input per kelas umum.
+        kelompok_id: sementara
+          ? (lama?.kelompok_id ?? siswa.kelas_id ?? null)
+          : kelompokId,
         nilai_harian: harian,
         nilai_ujian: ujian,
         nilai_akhir_langsung: akhirLangsung,
@@ -5746,7 +5823,7 @@ async function simpanNilaiRapor(
           ).bind(
             baris.siswa_id,
             mapelId,
-            kelompokId,
+            baris.kelompok_id,
             periode.tahun_ajaran,
             periode.semester,
             baris.nilai_harian,
@@ -5773,7 +5850,7 @@ async function simpanNilaiRapor(
           ).bind(
             baris.siswa_id,
             mapelId,
-            kelompokId,
+            baris.kelompok_id,
             periode.tahun_ajaran,
             periode.semester,
             baris.nilai_harian,
@@ -5791,7 +5868,9 @@ async function simpanNilaiRapor(
       ok: true,
       tersimpan,
       dihapus,
-      message: `Nilai ${mapel.nama} kelompok ${kelompok.nama} tersimpan untuk ${tersimpan} siswa${dihapus > 0 ? `, ${dihapus} baris kosong dibersihkan` : ""}.`,
+      message: sementara
+        ? `Nilai ${mapel.nama} kelas umum ${kelasUmum?.nama} tersimpan untuk ${tersimpan} siswa${dihapus > 0 ? `, ${dihapus} baris kosong dibersihkan` : ""}.`
+        : `Nilai ${mapel.nama} kelompok ${kelompok?.nama} tersimpan untuk ${tersimpan} siswa${dihapus > 0 ? `, ${dihapus} baris kosong dibersihkan` : ""}.`,
     });
 }
 
@@ -6323,6 +6402,10 @@ const NAMA_KEPALA_BAWAAN = "Hj. Ilmi Mufidah, S.Pd.I";
 
 type PengaturanRaporSementara = {
   kkm: number;
+  // Id mapel yang saklar "Tampil di Rapor Sementara"-nya dimatikan.
+  // Bawaan kosong = semua mapel aktif tampil; mapel baru otomatis hidup,
+  // id mapel yang sudah dihapus diabaikan saat dipakai.
+  mapel_nonaktif_ids: number[];
   // Tanggal tersimpan (null = belum pernah diatur, cetak memakai hari ini).
   tanggal_tersimpan: string | null;
   // Tanggal yang benar-benar tercetak.
@@ -6345,8 +6428,26 @@ async function ambilPengaturanRaporSementara(
     tanggalValid(pengaturan.rapor_sementara_tanggal)
       ? pengaturan.rapor_sementara_tanggal
       : null;
+  let mapelNonaktif: number[] = [];
+  try {
+    const mentah = JSON.parse(
+      pengaturan.rapor_sementara_mapel_nonaktif ?? "[]",
+    ) as unknown;
+    if (Array.isArray(mentah)) {
+      mapelNonaktif = [
+        ...new Set(
+          mentah
+            .map((nilai) => Number(nilai))
+            .filter((nilai) => Number.isInteger(nilai) && nilai > 0),
+        ),
+      ];
+    }
+  } catch {
+    mapelNonaktif = [];
+  }
   return {
     kkm,
+    mapel_nonaktif_ids: mapelNonaktif,
     tanggal_tersimpan: tanggalTersimpan,
     tanggal_diberikan: tanggalTersimpan ?? tanggalHariIniJakarta(),
     alamat_kop:
@@ -6473,6 +6574,9 @@ app.get(
         id: row.id,
         nama: row.nama,
         aktif: row.aktif === 1,
+        tampil_sementara:
+          row.aktif === 1 &&
+          !pengaturanSementara.mapel_nonaktif_ids.includes(row.id),
       })),
       kelas_umum: kelasUmum.results ?? [],
       kelas_umum_siap: kelasUmumAda,
@@ -6522,6 +6626,30 @@ app.put(
       return c.json(
         { ok: false, message: "Alamat/kontak kop terlalu panjang." },
         400,
+      );
+    }
+    // Saklar mapel hanya diubah bila kiriman memuat daftarnya, supaya
+    // simpan KKM/kop lama tidak menghidupkan lagi mapel yang dimatikan.
+    if (body?.mapel_nonaktif_ids !== undefined) {
+      if (
+        !Array.isArray(body.mapel_nonaktif_ids) ||
+        body.mapel_nonaktif_ids.length > 500 ||
+        body.mapel_nonaktif_ids.some(
+          (nilai: unknown) => !Number.isInteger(Number(nilai)) || Number(nilai) <= 0,
+        )
+      ) {
+        return c.json(
+          { ok: false, message: "Daftar saklar mapel tidak valid." },
+          400,
+        );
+      }
+      const ids = [
+        ...new Set(body.mapel_nonaktif_ids.map((nilai: unknown) => Number(nilai))),
+      ];
+      await upsertPengaturan(
+        c.env.DB,
+        "rapor_sementara_mapel_nonaktif",
+        JSON.stringify(ids),
       );
     }
     await upsertPengaturan(c.env.DB, "rapor_sementara_kkm", String(kkm));
@@ -6665,7 +6793,21 @@ app.get(
     for (const row of nilaiResult.results ?? []) {
       nilaiPerSiswaMapel.set(`${row.siswa_id}:${row.mapel_id}`, row);
     }
-    const mapelAktif = mapelResult.results ?? [];
+    // Hanya mapel yang saklarnya hidup yang tercetak (nomor urut ulang
+    // mengikuti daftar ini); menu Rapor lama tidak terpengaruh saklar ini.
+    const mapelAktif = (mapelResult.results ?? []).filter(
+      (mapel) => !pengaturanSementara.mapel_nonaktif_ids.includes(mapel.id),
+    );
+    if (mapelAktif.length === 0) {
+      return c.json(
+        {
+          ok: false,
+          message:
+            "Semua mata pelajaran sedang dimatikan saklarnya di Rapor Sementara, jadi tidak ada yang bisa dicetak. Hidupkan minimal satu mapel pada kartu Saklar Mapel di tab Cetak Rapor.",
+        },
+        400,
+      );
+    }
     const daftar = roster.map((siswa) => ({
       siswa: {
         ...siswaRaporPublik(siswa),
