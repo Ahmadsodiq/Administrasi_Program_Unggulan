@@ -59,8 +59,11 @@ function tanggalIndonesia(iso: string): string {
 }
 
 // Cetakan meniru format contoh Ahmad: kop Kementerian Agama, kotak judul
-// Pencapaian Kompetensi, tabel KKM + Nilai Angka/Huruf + Keterangan,
-// tanda tangan Orang Tua Siswa, Wali Kelas, dan Kepala Madrasah.
+// Pencapaian Kompetensi, tabel KKM + Nilai Angka/Huruf + Keterangan.
+// Blok tanda tangan mengikuti referensi Ahmad: Orang Tua/Wali di kiri,
+// tempat+tanggal dan Wali Kelas di kanan, lalu Mengetahui Kepala
+// Madrasah agak ke tengah-kiri di bawahnya, masing-masing nama wali dan
+// kepala diikuti baris "NIP." tanpa garis bawah nama.
 function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
   const jendela = window.open("", "_blank");
   if (!jendela) {
@@ -88,7 +91,7 @@ function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
       return `<section class="rapor${indeks < data.daftar.length - 1 ? " putus" : ""}">
         <div class="kop">
           <img class="logo" src="${LOGO_KOP_URL}" alt="Logo madrasah">
-          <h1>KEMENTERIAN AGAMA</h1>
+          <h1>KEMENTERIAN AGAMA REPUBLIK INDONESIA</h1>
           <h2>MTs. &quot;UNGGULAN&quot; AL-QODIRI I JEMBER</h2>
           ${data.alamat_kop ? `<p class="alamat">${escapeHtml(data.alamat_kop)}</p>` : ""}
           ${data.kontak_kop ? `<p class="kontak">${escapeHtml(data.kontak_kop)}</p>` : ""}
@@ -135,28 +138,29 @@ function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
         <table class="ttd">
           <tr>
             <td class="kiri"></td>
-            <td class="tengah-ttd"></td>
-            <td class="kanan">
-              Diberikan di : ${escapeHtml(data.tempat)}<br>
-              Tanggal&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;: ${tanggalIndonesia(data.tanggal_diberikan)}
-            </td>
+            <td class="kanan">${escapeHtml(data.tempat)}, ${tanggalIndonesia(data.tanggal_diberikan)}</td>
           </tr>
           <tr>
-            <td class="kiri">Orang Tua Siswa</td>
-            <td class="tengah-ttd">Wali Kelas&nbsp;&nbsp;&nbsp;${escapeHtml(siswa.kelas_tampil)}</td>
-            <td class="kanan">Kepala Madrasah</td>
+            <td class="kiri">Orang Tua/Wali</td>
+            <td class="kanan">Wali Kelas</td>
           </tr>
-          <tr class="ruang"><td></td><td></td><td></td></tr>
+          <tr class="ruang"><td></td><td></td></tr>
           <tr>
-            <td class="kiri"><span class="garis-nama garis-kosong"></span></td>
-            <td class="tengah-ttd">${
+            <td class="kiri"><span class="garis-kosong"></span></td>
+            <td class="kanan">${
               siswa.wali_kelas_umum
-                ? `<span class="garis-nama"><strong>${escapeHtml(siswa.wali_kelas_umum)}</strong></span>`
-                : `<span class="garis-nama garis-kosong"></span>`
-            }</td>
-            <td class="kanan"><span class="garis-nama"><strong>${escapeHtml(data.nama_kepala)}</strong></span></td>
+                ? `<strong>${escapeHtml(siswa.wali_kelas_umum)}</strong>`
+                : `<span class="garis-kosong"></span>`
+            }<br>NIP.</td>
           </tr>
         </table>
+        <div class="ttd-kepala">
+          Mengetahui<br>
+          Kepala Madrasah
+          <div class="ruang-kepala"></div>
+          <strong>${escapeHtml(data.nama_kepala)}</strong><br>
+          NIP.
+        </div>
       </section>`;
     })
     .join("");
@@ -164,47 +168,55 @@ function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
 <html lang="id"><head><meta charset="utf-8">
 <title>Rapor Sementara ${escapeHtml(data.nama_sumber)}</title>
 <style>
-  @page { size: A4 portrait; margin: 10mm 10mm 10mm 20mm; }
+  @page { size: A4 portrait; margin: 10mm; }
   body { font-family: "Times New Roman", Times, serif; color: #000; margin: 0; font-size: 13pt; }
   /* Watermark logo madrasah di tengah halaman, di belakang isi. Elemen img
      position fixed (bukan CSS background) agar tetap tercetak walau
      "background graphics" mati, dan berulang di setiap halaman cetak
-     massal. left digeser -5mm mengimbangi margin kiri 2cm vs kanan 1cm
-     supaya benar-benar di tengah kertas. */
-  img.watermark { position: fixed; top: 50%; left: calc(50% - 5mm);
+     massal. Margin semua sisi 1cm, jadi left 50% tepat di tengah kertas. */
+  img.watermark { position: fixed; top: 50%; left: 50%;
     transform: translate(-50%, -50%); width: 120mm; height: auto;
     opacity: 0.1; z-index: 0; pointer-events: none; }
   section.rapor { position: relative; z-index: 1; }
   .putus { page-break-after: always; }
   .kop { position: relative; text-align: center; border-bottom: 2.5px solid #000;
-    padding: 0 92px 6px; margin-bottom: 8px; min-height: 82px; }
+    padding: 0 92px 6px; margin-bottom: 6px; min-height: 82px; }
   .kop img.logo { position: absolute; left: 0; top: 2px; width: 80px; height: 80px; object-fit: contain; }
-  .kop h1 { font-size: 17pt; margin: 0; letter-spacing: 0.5px; }
+  .kop h1 { font-size: 16pt; margin: 0; letter-spacing: 0.2px; white-space: nowrap; }
   .kop h2 { font-size: 15.5pt; margin: 1px 0 3px; }
   .kop p { margin: 0; }
   .kop .alamat { font-size: 10.5pt; font-style: italic; }
   .kop .kontak { font-size: 10pt; }
   .kop .kabupaten { font-size: 13.5pt; font-weight: bold; margin-top: 5px; }
-  .kotak-judul { border: 1.5px solid #000; text-align: center; padding: 10px 8px; margin-bottom: 10px; }
+  .kotak-judul { border: 1.5px solid #000; text-align: center; padding: 8px; margin-bottom: 12px; }
   .kotak-judul p { margin: 2px 0; font-size: 14.5pt; font-weight: bold; letter-spacing: 0.4px; }
-  table.identitas { width: 100%; border-collapse: collapse; margin-bottom: 8px; font-size: 12.5pt; }
-  table.identitas td { padding: 2px 0; vertical-align: top; }
+  table.identitas { width: 100%; border-collapse: collapse; margin-bottom: 10px; font-size: 12.5pt; }
+  table.identitas td { padding: 1px 0; vertical-align: top; }
   table.identitas td.label { width: 17%; }
   table.identitas td.isi { width: 36%; }
   table.nilai { width: 100%; border-collapse: collapse; font-size: 12.5pt; }
-  table.nilai th, table.nilai td { border: 1px solid #000; padding: 7px 9px; vertical-align: middle; }
+  table.nilai th, table.nilai td { border: 1px solid #000; padding: 5px 9px; vertical-align: middle; }
   table.nilai th { text-align: center; }
-  table.nilai tbody td { height: 34px; }
+  table.nilai tbody td { height: 26px; }
   table.nilai td.tengah { text-align: center; }
-  table.ttd { width: 100%; border-collapse: collapse; margin-top: 36px; font-size: 12.5pt; }
+  /* Blok tanda tangan ala referensi: Orang Tua/Wali kiri, Wali Kelas
+     kanan, Kepala Madrasah di bawah agak ke tengah-kiri. Nama wali dan
+     kepala tanpa garis bawah, diikuti baris NIP. */
+  /* Blok TTD digeser ke kanan 14mm agar Orang Tua/Wali tidak mepet
+     tepi kiri; lebar dikurangi sebesar itu supaya kolom kanan tetap
+     di dalam tepi kanan. */
+  table.ttd { width: calc(100% - 14mm); border-collapse: collapse; margin: 20px 0 0 14mm; font-size: 12.5pt; }
   table.ttd td { vertical-align: top; padding: 0; }
-  table.ttd td.kiri { width: 26%; }
-  table.ttd td.tengah-ttd { width: 32%; }
+  /* Kolom Wali Kelas digeser ke kanan (mulai sekitar 61% lebar isi)
+     agar jaraknya proporsional terhadap blok Kepala Madrasah di
+     tengah-kiri bawahnya; nama wali panjang tetap muat di kolomnya. */
+  table.ttd td.kiri { width: 58%; }
   table.ttd td.kanan { width: 42%; }
-  table.ttd tr.ruang td { height: 84px; }
-  .garis-nama { display: inline-block; min-width: 150px; border-bottom: 1.5px solid #000; padding-bottom: 1px; }
-  table.ttd td.kanan .garis-nama { min-width: 245px; }
-  .garis-kosong { height: 15px; }
+  table.ttd tr.ruang td { height: 62px; }
+  .ttd-kepala { margin: 10px 0 0 calc(26% + 14mm); font-size: 12.5pt; }
+  .ttd-kepala .ruang-kepala { height: 58px; }
+  .garis-kosong { display: inline-block; width: 180px; height: 15px;
+    border-bottom: 1.5px solid #000; }
 </style></head><body><img class="watermark" src="${LOGO_KOP_URL}" alt="">${halaman}${SKRIP_CETAK}</body></html>`);
   jendela.document.close();
 }
