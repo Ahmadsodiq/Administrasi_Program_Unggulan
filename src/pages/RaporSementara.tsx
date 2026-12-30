@@ -120,17 +120,21 @@ function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
           </tr>
         </table>
         <table class="nilai">
+          <colgroup>
+            <col style="width:5%"><col style="width:26%"><col style="width:8%">
+            <col style="width:9%"><col style="width:28%"><col style="width:24%">
+          </colgroup>
           <thead>
             <tr>
-              <th rowspan="2" style="width:6%">NO</th>
-              <th rowspan="2" style="width:28%">Mata Pelajaran Program<br>Unggulan</th>
-              <th rowspan="2" style="width:9%">KKM</th>
+              <th rowspan="2" style="width:5%">NO</th>
+              <th rowspan="2" style="width:26%">Mata Pelajaran Program<br>Unggulan</th>
+              <th rowspan="2" style="width:8%">KKM</th>
               <th colspan="2">Nilai</th>
               <th rowspan="2" style="width:24%">Keterangan</th>
             </tr>
             <tr>
-              <th style="width:10%">Angka</th>
-              <th style="width:23%">Huruf</th>
+              <th style="width:9%">Angka</th>
+              <th style="width:28%">Huruf</th>
             </tr>
           </thead>
           <tbody>${barisNilai}</tbody>
@@ -169,6 +173,11 @@ function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
 <title>Rapor Sementara ${escapeHtml(data.nama_sumber)}</title>
 <style>
   @page { size: A4 portrait; margin: 10mm; }
+  /* border-box di semua elemen + ruang aman kanan 2mm pada section:
+     tanpa ini lebar kolom tabel (%) ditambah padding/border sel bisa
+     melebihi lebar halaman sehingga garis kanan tabel terpotong saat
+     mencetak Scale 100% dengan Margins Default di Chrome. */
+  * { box-sizing: border-box; }
   body { font-family: "Times New Roman", Times, serif; color: #000; margin: 0; font-size: 13pt; }
   /* Watermark logo madrasah di tengah halaman, di belakang isi. Elemen img
      position fixed (bukan CSS background) agar tetap tercetak walau
@@ -177,7 +186,7 @@ function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
   img.watermark { position: fixed; top: 50%; left: 50%;
     transform: translate(-50%, -50%); width: 120mm; height: auto;
     opacity: 0.1; z-index: 0; pointer-events: none; }
-  section.rapor { position: relative; z-index: 1; }
+  section.rapor { position: relative; z-index: 1; padding-right: 2mm; }
   .putus { page-break-after: always; }
   .kop { position: relative; text-align: center; border-bottom: 2.5px solid #000;
     padding: 0 92px 6px; margin-bottom: 6px; min-height: 82px; }
@@ -190,12 +199,15 @@ function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
   .kop .kabupaten { font-size: 13.5pt; font-weight: bold; margin-top: 5px; }
   .kotak-judul { border: 1.5px solid #000; text-align: center; padding: 8px; margin-bottom: 12px; }
   .kotak-judul p { margin: 2px 0; font-size: 14.5pt; font-weight: bold; letter-spacing: 0.4px; }
-  table.identitas { width: 100%; border-collapse: collapse; margin-bottom: 10px; font-size: 12.5pt; }
+  table.identitas { width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 10px; font-size: 12.5pt; }
   table.identitas td { padding: 1px 0; vertical-align: top; }
   table.identitas td.label { width: 17%; }
   table.identitas td.isi { width: 36%; }
-  table.nilai { width: 100%; border-collapse: collapse; font-size: 12.5pt; }
-  table.nilai th, table.nilai td { border: 1px solid #000; padding: 5px 9px; vertical-align: middle; }
+  /* table-layout fixed: lebar kolom persen dihitung dari lebar tabel
+     termasuk padding/border sel, jadi totalnya tidak pernah melebihi
+     lebar halaman dan garis kanan selalu utuh di Scale 100%. */
+  table.nilai { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12.5pt; }
+  table.nilai th, table.nilai td { border: 1px solid #000; padding: 5px 7px; vertical-align: middle; }
   table.nilai th { text-align: center; }
   table.nilai tbody td { height: 26px; }
   table.nilai td.tengah { text-align: center; }
