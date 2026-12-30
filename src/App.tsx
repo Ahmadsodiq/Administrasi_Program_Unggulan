@@ -11,6 +11,7 @@ const KelasUmum = lazy(() => import("./pages/KelasUmum"));
 const NonMuqim = lazy(() => import("./pages/NonMuqim"));
 const Absensi = lazy(() => import("./pages/Absensi"));
 const Rapor = lazy(() => import("./pages/Rapor"));
+const RaporSementara = lazy(() => import("./pages/RaporSementara"));
 const Pengaturan = lazy(() => import("./pages/Pengaturan"));
 const Placeholder = lazy(() => import("./pages/Placeholder"));
 
@@ -77,6 +78,14 @@ const MENU: MenuItem[] = [
     // memuat input nilai; kunci saklar lama "nilai" tidak ditampilkan lagi.
     key: "rapor",
     label: "Rapor",
+    grup: "Operasional",
+    roles: SEMUA_PERAN,
+  },
+  {
+    // Format Pencapaian Kompetensi (KKM + nilai angka/huruf); menu Rapor
+    // lama tetap utuh untuk dipakai lagi nanti.
+    key: "rapor_sementara",
+    label: "Rapor Sementara",
     grup: "Operasional",
     roles: SEMUA_PERAN,
   },
@@ -174,6 +183,7 @@ function MenuIcon({ menuKey }: { menuKey: MenuKey }) {
       );
     case "nilai":
     case "rapor":
+    case "rapor_sementara":
       return (
         <svg {...common}>
           <path d="M6 3h9l4 4v14H6z" />
@@ -642,6 +652,12 @@ export default function App() {
               />
             ) : menuAktif === "rapor" ? (
               <Rapor
+                user={user}
+                pengaturan={status.pengaturan}
+                saklar={status.saklar}
+              />
+            ) : menuAktif === "rapor_sementara" ? (
+              <RaporSementara
                 user={user}
                 pengaturan={status.pengaturan}
                 saklar={status.saklar}

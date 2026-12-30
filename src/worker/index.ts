@@ -46,6 +46,7 @@ const MENU_KEYS = [
   "non_muqim",
   "nilai",
   "rapor",
+  "rapor_sementara",
   "persuratan",
   "pengaturan",
 ] as const;
@@ -85,6 +86,7 @@ const DEFAULT_SAKLAR_MENU: SaklarMenu = {
   non_muqim: true,
   nilai: true,
   rapor: true,
+  rapor_sementara: true,
   persuratan: true,
   pengaturan: true,
 };
@@ -6275,6 +6277,388 @@ app.get(
         sel_kosong: selKosong,
         lengkap: selKosong === 0,
       },
+    });
+  },
+);
+
+// ===== Menu Rapor Sementara (format Pencapaian Kompetensi) =====
+// Menu terpisah dari Rapor lama (yang tetap utuh untuk dipakai lagi nanti),
+// meniru format cetakan contoh Ahmad: kop Kementerian Agama, kotak judul
+// "PENCAPAIAN KOMPETENSI PESERTA DIDIK / PROGRAM UNGGULAN", tabel
+// NO | Mata Pelajaran Program Unggulan | KKM | Nilai Angka/Huruf |
+// Keterangan. Tanpa SQL baru: nilai memakai rapor_nilai + pengaturan
+// periode rapor yang sudah ada (saklar bobot dihormati), pengaturan kecil
+// menu ini (KKM, tanggal diberikan, alamat/kontak kop) disimpan sebagai
+// kunci pada tabel pengaturan key-value yang sudah ada. Saklar menu
+// sendiri "rapor_sementara" bawaan aktif (data saklar lama tanpa kunci
+// ini dianggap aktif, sama seperti saklar rapor dulu).
+
+const requireMenuRaporSementara = requireMenu("rapor_sementara", "Rapor Sementara");
+
+const KKM_BAWAAN_RAPOR_SEMENTARA = 78;
+const ALAMAT_KOP_BAWAAN =
+  "Jl. Manggar 139 A Gebang-Patrang Telp (0331) 44 30806";
+const NAMA_KEPALA_BAWAAN = "Hj. Ilmi Mufidah, S.Pd.I";
+
+type PengaturanRaporSementara = {
+  kkm: number;
+  // Tanggal tersimpan (null = belum pernah diatur, cetak memakai hari ini).
+  tanggal_tersimpan: string | null;
+  // Tanggal yang benar-benar tercetak.
+  tanggal_diberikan: string;
+  alamat_kop: string;
+  kontak_kop: string;
+};
+
+async function ambilPengaturanRaporSementara(
+  db: D1Database,
+): Promise<PengaturanRaporSementara> {
+  const pengaturan = await readPengaturan(db);
+  const kkmMentah = Number(pengaturan.rapor_sementara_kkm);
+  const kkm =
+    Number.isFinite(kkmMentah) && kkmMentah >= 0 && kkmMentah <= 100
+      ? kkmMentah
+      : KKM_BAWAAN_RAPOR_SEMENTARA;
+  const tanggalTersimpan =
+    pengaturan.rapor_sementara_tanggal &&
+    tanggalValid(pengaturan.rapor_sementara_tanggal)
+      ? pengaturan.rapor_sementara_tanggal
+      : null;
+  return {
+    kkm,
+    tanggal_tersimpan: tanggalTersimpan,
+    tanggal_diberikan: tanggalTersimpan ?? tanggalHariIniJakarta(),
+    alamat_kop:
+      pengaturan.rapor_sementara_alamat_kop ?? ALAMAT_KOP_BAWAAN,
+    kontak_kop: pengaturan.rapor_sementara_kontak_kop ?? "",
+  };
+}
+
+const SATUAN_TERBILANG = [
+  "",
+  "Satu",
+  "Dua",
+  "Tiga",
+  "Empat",
+  "Lima",
+  "Enam",
+  "Tujuh",
+  "Delapan",
+  "Sembilan",
+  "Sepuluh",
+  "Sebelas",
+];
+
+function terbilangBulat(nilai: number): string {
+  if (nilai === 0) return "Nol";
+  if (nilai < 12) return SATUAN_TERBILANG[nilai];
+  if (nilai < 20) return `${SATUAN_TERBILANG[nilai - 10]} Belas`;
+  if (nilai < 100) {
+    const sisa = nilai % 10;
+    return `${SATUAN_TERBILANG[Math.floor(nilai / 10)]} Puluh${sisa ? ` ${SATUAN_TERBILANG[sisa]}` : ""}`;
+  }
+  if (nilai < 200) {
+    const sisa = nilai - 100;
+    return `Seratus${sisa ? ` ${terbilangBulat(sisa)}` : ""}`;
+  }
+  if (nilai < 1000) {
+    const sisa = nilai % 100;
+    return `${SATUAN_TERBILANG[Math.floor(nilai / 100)]} Ratus${sisa ? ` ${terbilangBulat(sisa)}` : ""}`;
+  }
+  return String(nilai);
+}
+
+// Terbilang nilai rapor: 0 "Nol", 80 "Delapan Puluh", 100 "Seratus",
+// desimal dibaca per angka sesudah "Koma" (85,5 -> "Delapan Puluh Lima
+// Koma Lima").
+function terbilangNilai(angka: number): string {
+  if (!Number.isFinite(angka) || angka <= 0) return "Nol";
+  const bulat = Math.floor(angka);
+  const pecahan = Math.round((angka - bulat) * 100);
+  if (pecahan === 0) return terbilangBulat(bulat);
+  if (pecahan === 100) return terbilangBulat(bulat + 1);
+  const digitPecahan = String(pecahan).padStart(2, "0").replace(/0$/, "");
+  const kataPecahan = [...digitPecahan]
+    .map((digit) => (digit === "0" ? "Nol" : SATUAN_TERBILANG[Number(digit)]))
+    .join(" ");
+  return `${terbilangBulat(bulat)} Koma ${kataPecahan}`;
+}
+
+function angkaRomawi(nilai: number): string {
+  const tabel: Array<[number, string]> = [
+    [10, "X"],
+    [9, "IX"],
+    [5, "V"],
+    [4, "IV"],
+    [1, "I"],
+  ];
+  let sisa = nilai;
+  let hasil = "";
+  for (const [angka, huruf] of tabel) {
+    while (sisa >= angka) {
+      hasil += huruf;
+      sisa -= angka;
+    }
+  }
+  return hasil;
+}
+
+// "8A" -> "VIII A", "10B" -> "X B"; nama kelas yang tidak diawali angka
+// tingkat ditampilkan apa adanya.
+function kelasRomawi(nama: string | null): string {
+  if (!nama) return "-";
+  const cocok = nama.trim().match(/^(\d{1,2})\s*[- ]?\s*([A-Za-z].*)?$/);
+  if (!cocok) return nama;
+  const tingkat = Number(cocok[1]);
+  if (tingkat < 1 || tingkat > 12) return nama;
+  const rombongan = (cocok[2] ?? "").trim().toUpperCase();
+  return rombongan ? `${angkaRomawi(tingkat)} ${rombongan}` : angkaRomawi(tingkat);
+}
+
+app.get(
+  "/api/rapor-sementara/pilihan",
+  requireAuth,
+  requireMenuRaporSementara,
+  requireRaporSiap(),
+  async (c) => {
+    const periode = periodeDariNilai(
+      c.req.query("tahun_ajaran"),
+      c.req.query("semester"),
+    );
+    if (!periode) return c.json({ ok: false, message: PESAN_PERIODE }, 400);
+    const kelasUmumAda = await kelasUmumSiap(c.env.DB);
+    const [kelompok, kelasUmum, pengaturanSementara, pengaturanRapor] =
+      await Promise.all([
+        c.env.DB.prepare(
+          "SELECT id, nama FROM kelas WHERE aktif = 1 ORDER BY nama COLLATE NOCASE",
+        ).all<{ id: number; nama: string }>(),
+        kelasUmumAda
+          ? c.env.DB.prepare(
+              "SELECT id, nama FROM kelas_umum WHERE aktif = 1 ORDER BY nama COLLATE NOCASE",
+            ).all<{ id: number; nama: string }>()
+          : Promise.resolve({
+              results: [] as Array<{ id: number; nama: string }>,
+            }),
+        ambilPengaturanRaporSementara(c.env.DB),
+        ambilPengaturanRapor(c.env.DB, periode),
+      ]);
+    return c.json({
+      ok: true,
+      kelompok: kelompok.results ?? [],
+      kelas_umum: kelasUmum.results ?? [],
+      kelas_umum_siap: kelasUmumAda,
+      pengaturan: pengaturanSementara,
+      pakai_bobot: pengaturanRapor.pakai_bobot,
+      tempat: pengaturanRapor.tempat?.trim() || "Jember",
+      nama_kepala: pengaturanRapor.nama_kepala?.trim() || NAMA_KEPALA_BAWAAN,
+    });
+  },
+);
+
+app.put(
+  "/api/rapor-sementara/pengaturan",
+  requireAuth,
+  requireRole(...PERAN_TULIS),
+  requireMenuRaporSementara,
+  requireRaporSiap(),
+  async (c) => {
+    const body = await readJson(c);
+    const kkm =
+      typeof body?.kkm === "number"
+        ? body.kkm
+        : typeof body?.kkm === "string" && body.kkm.trim() !== ""
+          ? Number(body.kkm.replace(",", "."))
+          : NaN;
+    if (!Number.isFinite(kkm) || kkm < 0 || kkm > 100) {
+      return c.json(
+        { ok: false, message: "KKM harus angka antara 0 sampai 100." },
+        400,
+      );
+    }
+    const tanggalMentah =
+      typeof body?.tanggal_diberikan === "string"
+        ? body.tanggal_diberikan.trim()
+        : "";
+    if (tanggalMentah !== "" && !tanggalValid(tanggalMentah)) {
+      return c.json(
+        { ok: false, message: "Tanggal diberikan tidak valid." },
+        400,
+      );
+    }
+    const alamatKop =
+      typeof body?.alamat_kop === "string" ? body.alamat_kop.trim() : "";
+    const kontakKop =
+      typeof body?.kontak_kop === "string" ? body.kontak_kop.trim() : "";
+    if (alamatKop.length > 200 || kontakKop.length > 200) {
+      return c.json(
+        { ok: false, message: "Alamat/kontak kop terlalu panjang." },
+        400,
+      );
+    }
+    await upsertPengaturan(c.env.DB, "rapor_sementara_kkm", String(kkm));
+    await upsertPengaturan(
+      c.env.DB,
+      "rapor_sementara_tanggal",
+      tanggalMentah,
+    );
+    await upsertPengaturan(
+      c.env.DB,
+      "rapor_sementara_alamat_kop",
+      alamatKop,
+    );
+    await upsertPengaturan(
+      c.env.DB,
+      "rapor_sementara_kontak_kop",
+      kontakKop,
+    );
+    return c.json({
+      ok: true,
+      pengaturan: await ambilPengaturanRaporSementara(c.env.DB),
+      message: "Pengaturan Rapor Sementara tersimpan.",
+    });
+  },
+);
+
+app.get(
+  "/api/rapor-sementara/cetak",
+  requireAuth,
+  requireMenuRaporSementara,
+  requireRaporSiap(),
+  requireFitur("cetak", "cetak"),
+  async (c) => {
+    const periode = periodeDariNilai(
+      c.req.query("tahun_ajaran"),
+      c.req.query("semester"),
+    );
+    if (!periode) return c.json({ ok: false, message: PESAN_PERIODE }, 400);
+    const sumber = (c.req.query("sumber") ?? "").trim();
+    const id = Number(c.req.query("id"));
+    if (!Number.isInteger(id) || id <= 0) {
+      return c.json(
+        { ok: false, message: "Pilih siswa, kelompok, atau kelas umum dulu." },
+        400,
+      );
+    }
+    let roster: SiswaRaporRow[];
+    let namaSumber: string;
+    if (sumber === "siswa") {
+      const kelasUmumAda = await kelasUmumSiap(c.env.DB);
+      const pilihUmum = kelasUmumAda
+        ? "s.kelas_umum_id, ku.nama AS kelas_umum_nama, ku.wali_kelas AS wali_kelas_umum,"
+        : "NULL AS kelas_umum_id, NULL AS kelas_umum_nama, NULL AS wali_kelas_umum,";
+      const joinUmum = kelasUmumAda
+        ? "LEFT JOIN kelas_umum ku ON ku.id = s.kelas_umum_id"
+        : "";
+      const siswa = await c.env.DB.prepare(
+        `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
+                k.nama AS kelompok_nama, ${pilihUmum} s.aktif
+         FROM siswa s
+         LEFT JOIN kelas k ON k.id = s.kelas_id
+         ${joinUmum}
+         WHERE s.id = ?`,
+      )
+        .bind(id)
+        .first<SiswaRaporRow>();
+      if (!siswa) {
+        return c.json({ ok: false, message: "Siswa tidak ditemukan." }, 404);
+      }
+      roster = [siswa];
+      namaSumber = siswa.nama;
+    } else {
+      const hasil = await rosterSumberRapor(c, sumber, id);
+      if ("error" in hasil) {
+        return c.json({ ok: false, message: hasil.error }, hasil.status);
+      }
+      roster = hasil.roster;
+      namaSumber = hasil.nama;
+    }
+    const saklarSiap = await saklarBobotSiap(c.env.DB);
+    const [pengaturanRapor, pengaturanSementara, mapelResult, nilaiResult] =
+      await Promise.all([
+        ambilPengaturanRapor(c.env.DB, periode),
+        ambilPengaturanRaporSementara(c.env.DB),
+        c.env.DB.prepare(
+          "SELECT id, nama FROM mapel WHERE aktif = 1 ORDER BY nama COLLATE NOCASE",
+        ).all<{ id: number; nama: string }>(),
+        c.env.DB.prepare(
+          `SELECT ${pilihNilaiRapor(saklarSiap)}
+           FROM rapor_nilai WHERE tahun_ajaran = ? AND semester = ?`,
+        )
+          .bind(periode.tahun_ajaran, periode.semester)
+          .all<NilaiRaporRow>(),
+      ]);
+    // No. Absen = urutan abjad nama di kelas umum siswa (siswa aktif saja),
+    // diambil sekali untuk semua kelas umum yang terlibat, bukan per siswa.
+    const noAbsenPerSiswa = new Map<number, number>();
+    const kelasUmumIds = [
+      ...new Set(
+        roster
+          .map((siswa) => siswa.kelas_umum_id)
+          .filter((nilai): nilai is number => nilai !== null),
+      ),
+    ];
+    if (kelasUmumIds.length > 0 && (await kelasUmumSiap(c.env.DB))) {
+      const urutan = await c.env.DB.prepare(
+        `SELECT id, kelas_umum_id FROM siswa
+         WHERE aktif = 1 AND kelas_umum_id IN (${kelasUmumIds.map(() => "?").join(",")})
+         ORDER BY kelas_umum_id, nama COLLATE NOCASE, id`,
+      )
+        .bind(...kelasUmumIds)
+        .all<{ id: number; kelas_umum_id: number }>();
+      const hitungPerKelas = new Map<number, number>();
+      for (const row of urutan.results ?? []) {
+        const nomor = (hitungPerKelas.get(row.kelas_umum_id) ?? 0) + 1;
+        hitungPerKelas.set(row.kelas_umum_id, nomor);
+        noAbsenPerSiswa.set(row.id, nomor);
+      }
+    }
+    const nilaiPerSiswaMapel = new Map<string, NilaiRaporRow>();
+    for (const row of nilaiResult.results ?? []) {
+      nilaiPerSiswaMapel.set(`${row.siswa_id}:${row.mapel_id}`, row);
+    }
+    const mapelAktif = mapelResult.results ?? [];
+    const daftar = roster.map((siswa) => ({
+      siswa: {
+        ...siswaRaporPublik(siswa),
+        no_absen: noAbsenPerSiswa.get(siswa.id) ?? null,
+        kelas_tampil: kelasRomawi(siswa.kelas_umum_nama),
+      },
+      nilai: mapelAktif.map((mapel) => {
+        const tersimpan = nilaiPerSiswaMapel.get(`${siswa.id}:${mapel.id}`);
+        const akhir = tersimpan
+          ? nilaiAkhirRapor(tersimpan, pengaturanRapor)
+          : null;
+        const angka = akhir ?? 0;
+        return {
+          mapel_id: mapel.id,
+          mapel_nama: mapel.nama,
+          angka,
+          huruf: terbilangNilai(angka),
+          keterangan:
+            angka <= 0
+              ? "Mapel ini belum dipelajari"
+              : angka >= pengaturanSementara.kkm
+                ? "Tuntas"
+                : "Tidak Tuntas",
+        };
+      }),
+    }));
+    return c.json({
+      ok: true,
+      periode,
+      sumber,
+      id,
+      nama_sumber: namaSumber,
+      kkm: pengaturanSementara.kkm,
+      tanggal_diberikan: pengaturanSementara.tanggal_diberikan,
+      alamat_kop: pengaturanSementara.alamat_kop,
+      kontak_kop: pengaturanSementara.kontak_kop,
+      tempat: pengaturanRapor.tempat?.trim() || "Jember",
+      nama_kepala:
+        pengaturanRapor.nama_kepala?.trim() || NAMA_KEPALA_BAWAAN,
+      pakai_bobot: pengaturanRapor.pakai_bobot,
+      daftar,
+      total: daftar.length,
     });
   },
 );

@@ -29,6 +29,7 @@ const MENU_LABEL: Record<MenuKey, string> = {
   non_muqim: "Siswa Non Muqim",
   nilai: "Nilai (lama)",
   rapor: "Rapor",
+  rapor_sementara: "Rapor Sementara",
   persuratan: "Persuratan",
   pengaturan: "Pengaturan",
 };

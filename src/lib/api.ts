@@ -21,6 +21,7 @@ export type MenuKey =
   | "non_muqim"
   | "nilai"
   | "rapor"
+  | "rapor_sementara"
   | "persuratan"
   | "pengaturan";
 
@@ -459,6 +460,53 @@ export type DataCetakRapor = {
   daftar: SiswaCetakRapor[];
   total: number;
   kelengkapan: KelengkapanRapor;
+};
+
+export type PengaturanRaporSementara = {
+  kkm: number;
+  tanggal_tersimpan: string | null;
+  tanggal_diberikan: string;
+  alamat_kop: string;
+  kontak_kop: string;
+};
+
+export type PilihanRaporSementara = {
+  ok: boolean;
+  kelompok: Array<{ id: number; nama: string }>;
+  kelas_umum: Array<{ id: number; nama: string }>;
+  kelas_umum_siap: boolean;
+  pengaturan: PengaturanRaporSementara;
+  pakai_bobot: boolean;
+  tempat: string;
+  nama_kepala: string;
+};
+
+export type NilaiRaporSementara = {
+  mapel_id: number;
+  mapel_nama: string;
+  angka: number;
+  huruf: string;
+  keterangan: string;
+};
+
+export type DataCetakRaporSementara = {
+  ok: boolean;
+  periode: { tahun_ajaran: string; semester: SemesterRapor };
+  sumber: string;
+  id: number;
+  nama_sumber: string;
+  kkm: number;
+  tanggal_diberikan: string;
+  alamat_kop: string;
+  kontak_kop: string;
+  tempat: string;
+  nama_kepala: string;
+  pakai_bobot: boolean;
+  daftar: Array<{
+    siswa: SiswaRapor & { no_absen: number | null; kelas_tampil: string };
+    nilai: NilaiRaporSementara[];
+  }>;
+  total: number;
 };
 
 export type Paginasi = {
