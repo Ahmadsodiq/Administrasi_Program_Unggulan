@@ -1,0 +1,17 @@
+UPDATE kelas_umum SET wali_kelas = 'Ahmad Yoyon Bahtiar, S.Pd', updated_at = datetime('now') WHERE nama = '7A';
+UPDATE kelas_umum SET wali_kelas = 'Fikri Khoirunnisak, M.Pd', updated_at = datetime('now') WHERE nama = '7B';
+UPDATE kelas_umum SET wali_kelas = 'Farida Yuliani, S.Pd', updated_at = datetime('now') WHERE nama = '7C';
+UPDATE kelas_umum SET wali_kelas = 'Dwi Novitasari, S.Pd', updated_at = datetime('now') WHERE nama = '7D';
+UPDATE kelas_umum SET wali_kelas = 'Muslihatul Aima, S.Pd.', updated_at = datetime('now') WHERE nama = '7E';
+UPDATE kelas_umum SET wali_kelas = 'Siti Aisah Hidayatul Maghfiroh, S.Pd', updated_at = datetime('now') WHERE nama = '7F';
+UPDATE kelas_umum SET wali_kelas = 'Moh. Dakkir, S.Pd.I', updated_at = datetime('now') WHERE nama = '8A';
+UPDATE kelas_umum SET wali_kelas = 'Halimatus Sakdiyah, S.I.Pust.', updated_at = datetime('now') WHERE nama = '8B';
+UPDATE kelas_umum SET wali_kelas = 'Dinda Agustin Amalia Putri, S.Pd.', updated_at = datetime('now') WHERE nama = '8C';
+UPDATE kelas_umum SET wali_kelas = 'Ade Yuanita Taufani, S.Pd', updated_at = datetime('now') WHERE nama = '8D';
+UPDATE kelas_umum SET wali_kelas = 'Tutik Handayani, S.Sos', updated_at = datetime('now') WHERE nama = '8E';
+UPDATE kelas_umum SET wali_kelas = 'Faurul Anas, S.Pd', updated_at = datetime('now') WHERE nama = '9A';
+UPDATE kelas_umum SET wali_kelas = 'Wardartus Sholecha, S.TP', updated_at = datetime('now') WHERE nama = '9B';
+UPDATE kelas_umum SET wali_kelas = 'Efa Dzullaeka Wahana Pertiwi, S.Pd', updated_at = datetime('now') WHERE nama = '9C';
+UPDATE kelas_umum SET wali_kelas = 'Dra. Nur Erna Djuraijah', updated_at = datetime('now') WHERE nama = '9D';
+UPDATE kelas_umum SET wali_kelas = 'Nita Sari, S.Pd', updated_at = datetime('now') WHERE nama = '9E';
+UPDATE kelas_umum SET wali_kelas = 'Reni Rahayu, S.Pd', updated_at = datetime('now') WHERE nama = '9F';
