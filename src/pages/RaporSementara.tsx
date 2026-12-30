@@ -440,6 +440,11 @@ function TabInputNilaiSementara({
               .map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.nama}
+                  {item.tampil_non_muqim && !item.tampil_umum
+                    ? " (khusus Non Muqim)"
+                    : item.tampil_umum && !item.tampil_non_muqim
+                      ? " (Umum saja)"
+                      : ""}
                 </option>
               ))}
           </select>
@@ -447,8 +452,10 @@ function TabInputNilaiSementara({
       </div>
       <p className="mt-3 text-sm leading-6 text-gray-600">
         Daftar berisi siswa aktif kelas umum ini urut abjad; kelompok tiap
-        siswa tampil sebagai keterangan. Hanya mapel yang saklarnya hidup
-        yang bisa dipilih di sini — atur saklarnya di tab Cetak Rapor.{" "}
+        siswa tampil sebagai keterangan dan siswa Non Muqim berlabel
+        khusus. Mapel yang hidup di minimal satu set saklar (Umum atau
+        Khusus Non Muqim) bisa dipilih di sini — atur saklarnya di tab
+        Cetak Rapor.{" "}
         {pakaiBobot ? (
           <>
             Mode bobot hidup: isi Harian dan Ujian, nilai akhir dihitung
@@ -470,7 +477,7 @@ function TabInputNilaiSementara({
         <p className="mt-4 rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-600">
           Pilih kelas umum dan mapel untuk mulai mengisi nilai.
           {pilihan.mapel.every((item) => !item.tampil_sementara)
-            ? " Semua mapel sedang dimatikan saklarnya; hidupkan minimal satu di tab Cetak Rapor."
+            ? " Semua mapel sedang dimatikan saklarnya di kedua set; hidupkan minimal satu di tab Cetak Rapor."
             : ""}
         </p>
       ) : memuat ? (
@@ -532,6 +539,11 @@ function TabInputNilaiSementara({
                         <span className="block truncate font-medium text-gray-900">
                           {row.nama}
                         </span>
+                        {row.non_muqim ? (
+                          <span className="mt-0.5 inline-flex rounded-full bg-teal-100 px-2 py-0.5 text-[11px] font-semibold text-teal-800">
+                            Non Muqim
+                          </span>
+                        ) : null}
                         {row.kelompok_nama ? (
                           <span className="block truncate text-xs text-gray-500">
                             {row.kelompok_nama}
@@ -622,6 +634,101 @@ function TabInputNilaiSementara({
   );
 }
 
+
+// Satu set saklar mapel (Umum atau Khusus Non Muqim) pada kartu Saklar
+// Mapel; kedua set disimpan bersama oleh satu tombol simpan.
+function BagianSaklarMapel({
+  judul,
+  keterangan,
+  mapelAktif,
+  mapelMati,
+  bolehAtur,
+  onUbah,
+}: {
+  judul: string;
+  keterangan: string;
+  mapelAktif: PilihanRaporSementara["mapel"];
+  mapelMati: number[];
+  bolehAtur: boolean;
+  onUbah: (mati: number[]) => void;
+}) {
+  const jumlahTampil = mapelAktif.filter(
+    (item) => !mapelMati.includes(item.id),
+  ).length;
+  return (
+    <div className="mt-4">
+      <h5 className="text-sm font-bold text-gray-900">{judul}</h5>
+      <p className="mt-0.5 text-sm leading-6 text-gray-600">
+        {keterangan}{" "}
+        <strong className="text-gray-900">
+          {jumlahTampil} dari {mapelAktif.length} mapel tampil.
+        </strong>
+      </p>
+      {mapelAktif.length === 0 ? (
+        <p className="mt-2 rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-600">
+          Belum ada mata pelajaran aktif. Tambahkan dulu di menu Kelompok
+          &amp; Mapel.
+        </p>
+      ) : (
+        <ul className="mt-2 divide-y divide-gray-100 rounded-xl border border-gray-200">
+          {mapelAktif.map((item) => {
+            const hidup = !mapelMati.includes(item.id);
+            return (
+              <li key={item.id} className="flex items-center gap-3 px-4 py-2.5">
+                <span
+                  className={`min-w-0 flex-1 truncate text-sm ${
+                    hidup
+                      ? "font-medium text-gray-900"
+                      : "text-gray-400 line-through"
+                  }`}
+                >
+                  {item.nama}
+                </span>
+                <span
+                  className={`text-xs font-semibold ${
+                    hidup ? "text-green-700" : "text-gray-400"
+                  }`}
+                >
+                  {hidup ? "Tampil" : "Tidak tampil"}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={hidup}
+                  aria-label={`${judul} — tampil di Rapor Sementara: ${item.nama}`}
+                  disabled={!bolehAtur}
+                  onClick={() =>
+                    onUbah(
+                      hidup
+                        ? [...mapelMati, item.id]
+                        : mapelMati.filter((id) => id !== item.id),
+                    )
+                  }
+                  className={`relative h-7 w-12 shrink-0 rounded-full transition disabled:opacity-50 ${
+                    hidup ? "bg-green-600" : "bg-gray-300"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
+                      hidup ? "left-[22px]" : "left-0.5"
+                    }`}
+                  />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {jumlahTampil === 0 && mapelAktif.length > 0 ? (
+        <p className="mt-2 rounded-xl bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
+          Semua mapel pada set {judul} sedang mati, jadi rapor siswa pada
+          set ini tidak bisa dicetak. Hidupkan minimal satu mapel.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export default function RaporSementara({ user, pengaturan, saklar }: Props) {
   const bolehAtur = user.role === "admin" || user.role === "pengelola";
   const [tahunAjaran, setTahunAjaran] = useState(pengaturan.tahun_ajaran);
@@ -634,6 +741,7 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
   const [alamatKop, setAlamatKop] = useState("");
   const [kontakKop, setKontakKop] = useState("");
   const [mapelMati, setMapelMati] = useState<number[]>([]);
+  const [mapelMatiNonMuqim, setMapelMatiNonMuqim] = useState<number[]>([]);
   const [sumber, setSumber] = useState<Sumber>("kelas_umum");
   const [id, setId] = useState<number | null>(null);
   const [cari, setCari] = useState("");
@@ -664,6 +772,7 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
     setAlamatKop(data.pengaturan.alamat_kop);
     setKontakKop(data.pengaturan.kontak_kop);
     setMapelMati(data.pengaturan.mapel_nonaktif_ids);
+    setMapelMatiNonMuqim(data.pengaturan.mapel_non_muqim_nonaktif_ids);
     return data;
   }
 
@@ -722,6 +831,7 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
         method: "PUT",
         body: JSON.stringify({
           mapel_nonaktif_ids: mapelMati,
+          mapel_non_muqim_nonaktif_ids: mapelMatiNonMuqim,
           kkm: kkm.trim(),
           tanggal_diberikan: tanggal,
           alamat_kop: alamatKop.trim(),
@@ -733,17 +843,26 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
       setAlamatKop(data.pengaturan.alamat_kop);
       setKontakKop(data.pengaturan.kontak_kop);
       setMapelMati(data.pengaturan.mapel_nonaktif_ids);
+      setMapelMatiNonMuqim(data.pengaturan.mapel_non_muqim_nonaktif_ids);
       setPilihan((lama) =>
         lama
           ? {
               ...lama,
               pengaturan: data.pengaturan,
-              mapel: lama.mapel.map((item) => ({
-                ...item,
-                tampil_sementara:
+              mapel: lama.mapel.map((item) => {
+                const tampilUmum =
                   item.aktif &&
-                  !data.pengaturan.mapel_nonaktif_ids.includes(item.id),
-              })),
+                  !data.pengaturan.mapel_nonaktif_ids.includes(item.id);
+                const tampilNonMuqim =
+                  item.aktif &&
+                  !data.pengaturan.mapel_non_muqim_nonaktif_ids.includes(item.id);
+                return {
+                  ...item,
+                  tampil_umum: tampilUmum,
+                  tampil_non_muqim: tampilNonMuqim,
+                  tampil_sementara: tampilUmum || tampilNonMuqim,
+                };
+              }),
             }
           : lama,
       );
@@ -795,13 +914,14 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
   }
 
   const mapelAktif = (pilihan?.mapel ?? []).filter((item) => item.aktif);
-  const jumlahMapelTampil = mapelAktif.filter(
-    (item) => !mapelMati.includes(item.id),
-  ).length;
+  const samaDaftar = (a: number[], b: number[]) =>
+    JSON.stringify([...a].sort((x, y) => x - y)) ===
+    JSON.stringify([...b].sort((x, y) => x - y));
   const saklarKotor =
-    JSON.stringify([...mapelMati].sort((a, b) => a - b)) !==
-    JSON.stringify(
-      [...(pilihan?.pengaturan.mapel_nonaktif_ids ?? [])].sort((a, b) => a - b),
+    !samaDaftar(mapelMati, pilihan?.pengaturan.mapel_nonaktif_ids ?? []) ||
+    !samaDaftar(
+      mapelMatiNonMuqim,
+      pilihan?.pengaturan.mapel_non_muqim_nonaktif_ids ?? [],
     );
   const daftarPilihan =
     sumber === "kelompok" ? (pilihan?.kelompok ?? []) : (pilihan?.kelas_umum ?? []);
@@ -822,7 +942,9 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
             : " (mengikuti saklar bobot periode ini)"}
           ; mapel yang belum ada nilainya tampil 0 dengan keterangan
           &ldquo;Mapel ini belum dipelajari&rdquo;. Mapel yang tidak perlu
-          masuk rapor sementara bisa dimatikan saklarnya di tab Cetak Rapor.
+          masuk rapor sementara bisa dimatikan saklarnya di tab Cetak
+          Rapor — ada set Umum dan set Khusus Non Muqim, jadi mapel anak
+          Non Muqim bisa berbeda dari anak muqim.
         </p>
         <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
           <div>
@@ -989,84 +1111,37 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
               Saklar Mapel — Tampil di Rapor Sementara
             </h4>
             <p className="mt-1 text-sm leading-6 text-gray-600">
-              Matikan mapel yang tidak perlu masuk rapor sementara (misalnya
-              untuk rapor anak luar yang tidak semua mapelnya masuk). Mapel
-              yang mati hilang dari cetakan dan dari pilihan Input Nilai di
-              menu ini, tetapi tetap tampil seperti biasa di menu Rapor lama
-              dan nilainya tidak hilang.{" "}
-              <strong className="text-gray-900">
-                {jumlahMapelTampil} dari {mapelAktif.length} mapel tampil.
-              </strong>
+              Matikan mapel yang tidak perlu masuk rapor sementara
+              (misalnya untuk rapor anak luar yang tidak semua mapelnya
+              masuk). Ada dua set: <strong>Umum</strong> untuk siswa muqim
+              dan <strong>Khusus Non Muqim</strong> untuk siswa Non Muqim,
+              jadi mapel yang tampil bisa berbeda. Mapel yang mati hilang
+              dari cetakan siswa pada set itu; di pilihan Input Nilai mapel
+              tetap ada selama hidup di minimal satu set. Di menu Rapor
+              lama semua mapel tetap tampil seperti biasa dan nilainya
+              tidak hilang.
               {!bolehAtur
                 ? " Saklar ini hanya dapat diubah admin/pengelola."
                 : ""}
             </p>
-            {mapelAktif.length === 0 ? (
-              <p className="mt-3 rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-600">
-                Belum ada mata pelajaran aktif. Tambahkan dulu di menu
-                Kelompok &amp; Mapel.
-              </p>
-            ) : (
-              <ul className="mt-3 divide-y divide-gray-100 rounded-xl border border-gray-200">
-                {mapelAktif.map((item) => {
-                  const hidup = !mapelMati.includes(item.id);
-                  return (
-                    <li
-                      key={item.id}
-                      className="flex items-center gap-3 px-4 py-2.5"
-                    >
-                      <span
-                        className={`min-w-0 flex-1 truncate text-sm ${
-                          hidup
-                            ? "font-medium text-gray-900"
-                            : "text-gray-400 line-through"
-                        }`}
-                      >
-                        {item.nama}
-                      </span>
-                      <span
-                        className={`text-xs font-semibold ${
-                          hidup ? "text-green-700" : "text-gray-400"
-                        }`}
-                      >
-                        {hidup ? "Tampil" : "Tidak tampil"}
-                      </span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={hidup}
-                        aria-label={`Tampil di Rapor Sementara: ${item.nama}`}
-                        disabled={!bolehAtur}
-                        onClick={() =>
-                          setMapelMati((lama) =>
-                            hidup
-                              ? [...lama, item.id]
-                              : lama.filter((id) => id !== item.id),
-                          )
-                        }
-                        className={`relative h-7 w-12 shrink-0 rounded-full transition disabled:opacity-50 ${
-                          hidup ? "bg-green-600" : "bg-gray-300"
-                        }`}
-                      >
-                        <span
-                          className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
-                            hidup ? "left-[22px]" : "left-0.5"
-                          }`}
-                        />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-            {jumlahMapelTampil === 0 && mapelAktif.length > 0 ? (
-              <p className="mt-3 rounded-xl bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
-                Semua mapel sedang mati, jadi rapor sementara tidak bisa
-                dicetak. Hidupkan minimal satu mapel.
-              </p>
-            ) : null}
+            <BagianSaklarMapel
+              judul="Umum"
+              keterangan="Untuk siswa muqim."
+              mapelAktif={mapelAktif}
+              mapelMati={mapelMati}
+              bolehAtur={bolehAtur}
+              onUbah={setMapelMati}
+            />
+            <BagianSaklarMapel
+              judul="Khusus Non Muqim"
+              keterangan="Untuk siswa Non Muqim."
+              mapelAktif={mapelAktif}
+              mapelMati={mapelMatiNonMuqim}
+              bolehAtur={bolehAtur}
+              onUbah={setMapelMatiNonMuqim}
+            />
             {bolehAtur ? (
-              <div className="mt-3 flex flex-wrap items-center gap-3">
+              <div className="mt-4 flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   className={`${tombolUtama} min-h-11`}

@@ -373,6 +373,7 @@ export type SiswaRapor = {
   kelas_umum_nama: string | null;
   wali_kelas_umum: string | null;
   aktif: boolean;
+  non_muqim: boolean;
 };
 
 export type BarisNilaiRapor = SiswaRapor & {
@@ -464,9 +465,11 @@ export type DataCetakRapor = {
 
 export type PengaturanRaporSementara = {
   kkm: number;
-  // Id mapel yang saklar tampilnya di Rapor Sementara dimatikan
-  // (kosong = semua mapel aktif tampil).
+  // Id mapel yang saklar tampilnya di Rapor Sementara dimatikan pada
+  // set Umum (siswa muqim) dan set Khusus Non Muqim (siswa non muqim);
+  // kosong = semua mapel aktif tampil pada set itu.
   mapel_nonaktif_ids: number[];
+  mapel_non_muqim_nonaktif_ids: number[];
   tanggal_tersimpan: string | null;
   tanggal_diberikan: string;
   alamat_kop: string;
@@ -480,6 +483,9 @@ export type PilihanRaporSementara = {
     id: number;
     nama: string;
     aktif: boolean;
+    tampil_umum: boolean;
+    tampil_non_muqim: boolean;
+    // Gabungan kedua set: hidup di minimal satu set.
     tampil_sementara: boolean;
   }>;
   kelas_umum: Array<{ id: number; nama: string }>;

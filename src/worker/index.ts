@@ -913,6 +913,19 @@ async function kelasUmumSiap(db: D1Database): Promise<boolean> {
   return Boolean(tabel && kolom);
 }
 
+// Kolom siswa.non_muqim baru ada setelah SQL 0002; sebelum itu semua
+// siswa dianggap muqim (0) agar menu lain tetap jalan.
+async function kolomNonMuqimAda(db: D1Database): Promise<boolean> {
+  const kolom = await db
+    .prepare("SELECT name FROM pragma_table_info('siswa') WHERE name = 'non_muqim'")
+    .first<{ name: string }>();
+  return Boolean(kolom);
+}
+
+async function pilihNonMuqim(db: D1Database): Promise<string> {
+  return (await kolomNonMuqimAda(db)) ? "s.non_muqim," : "0 AS non_muqim,";
+}
+
 // ===== Mapel ustadz centang banyak (migrasi 0006) =====
 // Satu ustadz bisa mengajar lebih dari satu mapel/program. Centangan
 // disimpan di tabel penghubung ustadz_mapel; kolom lama ustadz.mapel_id
@@ -5175,6 +5188,7 @@ type SiswaRaporRow = {
   kelas_umum_nama: string | null;
   wali_kelas_umum: string | null;
   aktif: number;
+  non_muqim: number;
 };
 
 // Daftar siswa aktif satu kelompok: anggota utama + siswa cabang masuk ke
@@ -5185,6 +5199,7 @@ async function rosterKelompokRapor(
 ): Promise<Array<SiswaRaporRow & { cabang: boolean; hari_cabang: number[] }>> {
   const kelasUmumAda = await kelasUmumSiap(db);
   const cabangAda = await cabangSiap(db);
+  const pilihMuqim = await pilihNonMuqim(db);
   const pilihUmum = kelasUmumAda
     ? "s.kelas_umum_id, ku.nama AS kelas_umum_nama, ku.wali_kelas AS wali_kelas_umum,"
     : "NULL AS kelas_umum_id, NULL AS kelas_umum_nama, NULL AS wali_kelas_umum,";
@@ -5200,7 +5215,7 @@ async function rosterKelompokRapor(
   const result = await db
     .prepare(
       `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
-              k.nama AS kelompok_nama, ${pilihUmum} s.aktif
+              k.nama AS kelompok_nama, ${pilihUmum} ${pilihMuqim} s.aktif
        FROM siswa s
        LEFT JOIN kelas k ON k.id = s.kelas_id
        ${joinUmum}
@@ -5236,12 +5251,13 @@ async function rosterKelasUmumRapor(
   db: D1Database,
   kelasUmumId: number,
 ): Promise<SiswaRaporRow[]> {
+  const pilihMuqim = await pilihNonMuqim(db);
   const result = await db
     .prepare(
       `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
               k.nama AS kelompok_nama, s.kelas_umum_id,
               ku.nama AS kelas_umum_nama, ku.wali_kelas AS wali_kelas_umum,
-              s.aktif
+              ${pilihMuqim} s.aktif
        FROM siswa s
        LEFT JOIN kelas k ON k.id = s.kelas_id
        LEFT JOIN kelas_umum ku ON ku.id = s.kelas_umum_id
@@ -5266,6 +5282,7 @@ function siswaRaporPublik(row: SiswaRaporRow) {
     kelas_umum_nama: row.kelas_umum_nama,
     wali_kelas_umum: row.wali_kelas_umum,
     aktif: row.aktif === 1,
+    non_muqim: row.non_muqim === 1,
   };
 }
 
@@ -5542,12 +5559,18 @@ async function balasNilaiRapor(
     if (sementara && !kelasUmum) return c.json({ ok: false, message: "Kelas umum tidak ditemukan." }, 404);
     if (!mapel) return c.json({ ok: false, message: "Mapel tidak ditemukan." }, 404);
     if (sementara) {
-      const mati = (await ambilPengaturanRaporSementara(c.env.DB)).mapel_nonaktif_ids;
-      if (mapel.aktif !== 1 || mati.includes(mapelId)) {
+      // Mapel boleh diinput selama hidup di minimal satu set saklar
+      // (Umum atau Khusus Non Muqim); hanya yang mati di kedua set
+      // yang ditolak.
+      const pengaturanSementara = await ambilPengaturanRaporSementara(c.env.DB);
+      const matiDiKeduaSet =
+        pengaturanSementara.mapel_nonaktif_ids.includes(mapelId) &&
+        pengaturanSementara.mapel_non_muqim_nonaktif_ids.includes(mapelId);
+      if (mapel.aktif !== 1 || matiDiKeduaSet) {
         return c.json(
           {
             ok: false,
-            message: `Mapel ${mapel.nama} sedang dimatikan saklarnya di Rapor Sementara, jadi tidak bisa diinput di sini. Hidupkan dulu saklarnya di tab Cetak Rapor.`,
+            message: `Mapel ${mapel.nama} sedang dimatikan saklarnya di Rapor Sementara pada set Umum maupun set Khusus Non Muqim, jadi tidak bisa diinput di sini. Hidupkan dulu saklarnya minimal pada satu set di tab Cetak Rapor.`,
           },
           400,
         );
@@ -5691,12 +5714,18 @@ async function simpanNilaiRapor(
     if (sementara && !kelasUmum) return c.json({ ok: false, message: "Kelas umum tidak ditemukan." }, 404);
     if (!mapel) return c.json({ ok: false, message: "Mapel tidak ditemukan." }, 404);
     if (sementara) {
-      const mati = (await ambilPengaturanRaporSementara(c.env.DB)).mapel_nonaktif_ids;
-      if (mapel.aktif !== 1 || mati.includes(mapelId)) {
+      // Mapel boleh diinput selama hidup di minimal satu set saklar
+      // (Umum atau Khusus Non Muqim); hanya yang mati di kedua set
+      // yang ditolak.
+      const pengaturanSementara = await ambilPengaturanRaporSementara(c.env.DB);
+      const matiDiKeduaSet =
+        pengaturanSementara.mapel_nonaktif_ids.includes(mapelId) &&
+        pengaturanSementara.mapel_non_muqim_nonaktif_ids.includes(mapelId);
+      if (mapel.aktif !== 1 || matiDiKeduaSet) {
         return c.json(
           {
             ok: false,
-            message: `Mapel ${mapel.nama} sedang dimatikan saklarnya di Rapor Sementara, jadi tidak bisa diinput di sini. Hidupkan dulu saklarnya di tab Cetak Rapor.`,
+            message: `Mapel ${mapel.nama} sedang dimatikan saklarnya di Rapor Sementara pada set Umum maupun set Khusus Non Muqim, jadi tidak bisa diinput di sini. Hidupkan dulu saklarnya minimal pada satu set di tab Cetak Rapor.`,
           },
           400,
         );
@@ -6236,9 +6265,10 @@ app.get(
       const joinUmum = kelasUmumAda
         ? "LEFT JOIN kelas_umum ku ON ku.id = s.kelas_umum_id"
         : "";
+      const pilihMuqim = await pilihNonMuqim(c.env.DB);
       const siswa = await c.env.DB.prepare(
         `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
-                k.nama AS kelompok_nama, ${pilihUmum} s.aktif
+                k.nama AS kelompok_nama, ${pilihUmum} ${pilihMuqim} s.aktif
          FROM siswa s
          LEFT JOIN kelas k ON k.id = s.kelas_id
          ${joinUmum}
@@ -6402,10 +6432,15 @@ const NAMA_KEPALA_BAWAAN = "Hj. Ilmi Mufidah, S.Pd.I";
 
 type PengaturanRaporSementara = {
   kkm: number;
-  // Id mapel yang saklar "Tampil di Rapor Sementara"-nya dimatikan.
-  // Bawaan kosong = semua mapel aktif tampil; mapel baru otomatis hidup,
-  // id mapel yang sudah dihapus diabaikan saat dipakai.
+  // Dua set saklar "Tampil di Rapor Sementara": set Umum untuk siswa
+  // muqim (kunci lama rapor_sementara_mapel_nonaktif, artinya tidak
+  // berubah) dan set Khusus Non Muqim untuk siswa non muqim (kunci
+  // rapor_sementara_mapel_non_muqim_nonaktif). Isinya id mapel yang
+  // saklarnya dimatikan pada set itu; bawaan kosong = semua mapel aktif
+  // tampil, mapel baru otomatis hidup di kedua set, id mapel yang sudah
+  // dihapus diabaikan saat dipakai.
   mapel_nonaktif_ids: number[];
+  mapel_non_muqim_nonaktif_ids: number[];
   // Tanggal tersimpan (null = belum pernah diatur, cetak memakai hari ini).
   tanggal_tersimpan: string | null;
   // Tanggal yang benar-benar tercetak.
@@ -6428,26 +6463,29 @@ async function ambilPengaturanRaporSementara(
     tanggalValid(pengaturan.rapor_sementara_tanggal)
       ? pengaturan.rapor_sementara_tanggal
       : null;
-  let mapelNonaktif: number[] = [];
-  try {
-    const mentah = JSON.parse(
-      pengaturan.rapor_sementara_mapel_nonaktif ?? "[]",
-    ) as unknown;
-    if (Array.isArray(mentah)) {
-      mapelNonaktif = [
+  const parseDaftarId = (mentah: string | undefined): number[] => {
+    try {
+      const parsed = JSON.parse(mentah ?? "[]") as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return [
         ...new Set(
-          mentah
+          parsed
             .map((nilai) => Number(nilai))
             .filter((nilai) => Number.isInteger(nilai) && nilai > 0),
         ),
       ];
+    } catch {
+      return [];
     }
-  } catch {
-    mapelNonaktif = [];
-  }
+  };
   return {
     kkm,
-    mapel_nonaktif_ids: mapelNonaktif,
+    mapel_nonaktif_ids: parseDaftarId(
+      pengaturan.rapor_sementara_mapel_nonaktif,
+    ),
+    mapel_non_muqim_nonaktif_ids: parseDaftarId(
+      pengaturan.rapor_sementara_mapel_non_muqim_nonaktif,
+    ),
     tanggal_tersimpan: tanggalTersimpan,
     tanggal_diberikan: tanggalTersimpan ?? tanggalHariIniJakarta(),
     alamat_kop:
@@ -6570,14 +6608,24 @@ app.get(
     return c.json({
       ok: true,
       kelompok: kelompok.results ?? [],
-      mapel: (mapel.results ?? []).map((row) => ({
-        id: row.id,
-        nama: row.nama,
-        aktif: row.aktif === 1,
-        tampil_sementara:
+      mapel: (mapel.results ?? []).map((row) => {
+        const tampilUmum =
           row.aktif === 1 &&
-          !pengaturanSementara.mapel_nonaktif_ids.includes(row.id),
-      })),
+          !pengaturanSementara.mapel_nonaktif_ids.includes(row.id);
+        const tampilNonMuqim =
+          row.aktif === 1 &&
+          !pengaturanSementara.mapel_non_muqim_nonaktif_ids.includes(row.id);
+        return {
+          id: row.id,
+          nama: row.nama,
+          aktif: row.aktif === 1,
+          tampil_umum: tampilUmum,
+          tampil_non_muqim: tampilNonMuqim,
+          // Gabungan kedua set: mapel yang hidup di minimal satu set
+          // bisa dipilih di Input Nilai.
+          tampil_sementara: tampilUmum || tampilNonMuqim,
+        };
+      }),
       kelas_umum: kelasUmum.results ?? [],
       kelas_umum_siap: kelasUmumAda,
       pengaturan: pengaturanSementara,
@@ -6629,12 +6677,21 @@ app.put(
       );
     }
     // Saklar mapel hanya diubah bila kiriman memuat daftarnya, supaya
-    // simpan KKM/kop lama tidak menghidupkan lagi mapel yang dimatikan.
-    if (body?.mapel_nonaktif_ids !== undefined) {
+    // simpan KKM/kop lama tidak menghidupkan lagi mapel yang dimatikan
+    // pada set Umum maupun set Khusus Non Muqim.
+    const setSaklar: Array<[string, unknown]> = [
+      ["rapor_sementara_mapel_nonaktif", body?.mapel_nonaktif_ids],
+      [
+        "rapor_sementara_mapel_non_muqim_nonaktif",
+        body?.mapel_non_muqim_nonaktif_ids,
+      ],
+    ];
+    for (const [kunci, daftar] of setSaklar) {
+      if (daftar === undefined) continue;
       if (
-        !Array.isArray(body.mapel_nonaktif_ids) ||
-        body.mapel_nonaktif_ids.length > 500 ||
-        body.mapel_nonaktif_ids.some(
+        !Array.isArray(daftar) ||
+        daftar.length > 500 ||
+        daftar.some(
           (nilai: unknown) => !Number.isInteger(Number(nilai)) || Number(nilai) <= 0,
         )
       ) {
@@ -6643,14 +6700,8 @@ app.put(
           400,
         );
       }
-      const ids = [
-        ...new Set(body.mapel_nonaktif_ids.map((nilai: unknown) => Number(nilai))),
-      ];
-      await upsertPengaturan(
-        c.env.DB,
-        "rapor_sementara_mapel_nonaktif",
-        JSON.stringify(ids),
-      );
+      const ids = [...new Set(daftar.map((nilai: unknown) => Number(nilai)))];
+      await upsertPengaturan(c.env.DB, kunci, JSON.stringify(ids));
     }
     await upsertPengaturan(c.env.DB, "rapor_sementara_kkm", String(kkm));
     await upsertPengaturan(
@@ -6726,9 +6777,10 @@ app.get(
       const joinUmum = kelasUmumAda
         ? "LEFT JOIN kelas_umum ku ON ku.id = s.kelas_umum_id"
         : "";
+      const pilihMuqim = await pilihNonMuqim(c.env.DB);
       const siswa = await c.env.DB.prepare(
         `SELECT s.id, s.nis, s.nisn, s.nama, s.jenis_kelamin, s.kelas_id,
-                k.nama AS kelompok_nama, ${pilihUmum} s.aktif
+                k.nama AS kelompok_nama, ${pilihUmum} ${pilihMuqim} s.aktif
          FROM siswa s
          LEFT JOIN kelas k ON k.id = s.kelas_id
          ${joinUmum}
@@ -6794,16 +6846,29 @@ app.get(
       nilaiPerSiswaMapel.set(`${row.siswa_id}:${row.mapel_id}`, row);
     }
     // Hanya mapel yang saklarnya hidup yang tercetak (nomor urut ulang
-    // mengikuti daftar ini); menu Rapor lama tidak terpengaruh saklar ini.
-    const mapelAktif = (mapelResult.results ?? []).filter(
+    // per siswa mengikuti daftar setnya); siswa non muqim memakai set
+    // Khusus Non Muqim, siswa lain set Umum, termasuk pada cetak massal
+    // campuran. Menu Rapor lama tidak terpengaruh saklar ini.
+    const semuaMapelAktif = mapelResult.results ?? [];
+    const mapelUmum = semuaMapelAktif.filter(
       (mapel) => !pengaturanSementara.mapel_nonaktif_ids.includes(mapel.id),
     );
-    if (mapelAktif.length === 0) {
+    const mapelNonMuqim = semuaMapelAktif.filter(
+      (mapel) =>
+        !pengaturanSementara.mapel_non_muqim_nonaktif_ids.includes(mapel.id),
+    );
+    const setKosong: string[] = [];
+    if (roster.some((siswa) => siswa.non_muqim !== 1) && mapelUmum.length === 0) {
+      setKosong.push("Umum");
+    }
+    if (roster.some((siswa) => siswa.non_muqim === 1) && mapelNonMuqim.length === 0) {
+      setKosong.push("Khusus Non Muqim");
+    }
+    if (setKosong.length > 0) {
       return c.json(
         {
           ok: false,
-          message:
-            "Semua mata pelajaran sedang dimatikan saklarnya di Rapor Sementara, jadi tidak ada yang bisa dicetak. Hidupkan minimal satu mapel pada kartu Saklar Mapel di tab Cetak Rapor.",
+          message: `Semua mata pelajaran pada set ${setKosong.join(" dan set ")} sedang dimatikan saklarnya di Rapor Sementara, jadi rapor siswa pada set itu tidak bisa dicetak. Hidupkan minimal satu mapel pada set tersebut di kartu Saklar Mapel tab Cetak Rapor.`,
         },
         400,
       );
@@ -6814,7 +6879,7 @@ app.get(
         no_absen: noAbsenPerSiswa.get(siswa.id) ?? null,
         kelas_tampil: kelasRomawi(siswa.kelas_umum_nama),
       },
-      nilai: mapelAktif.map((mapel) => {
+      nilai: (siswa.non_muqim === 1 ? mapelNonMuqim : mapelUmum).map((mapel) => {
         const tersimpan = nilaiPerSiswaMapel.get(`${siswa.id}:${mapel.id}`);
         const akhir = tersimpan
           ? nilaiAkhirRapor(tersimpan, pengaturanRapor)
