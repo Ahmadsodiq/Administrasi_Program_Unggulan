@@ -555,6 +555,7 @@ export type HasilImportNilaiRaporSementara = {
     kelas_beda: number;
     duplikat: number;
     nilai_bermasalah: number;
+    fiqih_ditahan: number;
   };
   per_mapel: Array<{
     kolom: string;
@@ -582,6 +583,12 @@ export type HasilImportNilaiRaporSementara = {
     kolom: string;
     nilai: string;
     pesan: string;
+  }>;
+  fiqih_ditahan: Array<{
+    baris: number;
+    nama: string;
+    kelas_umum: string;
+    nilai: string;
   }>;
   tersimpan?: number;
   message?: string;

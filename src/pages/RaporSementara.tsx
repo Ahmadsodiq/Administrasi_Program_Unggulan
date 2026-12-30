@@ -259,6 +259,7 @@ function skorKemiripanMapel(label: string, namaMapel: string): number {
     ["QURAN", "TARTIL"],
     ["ARAB"],
     ["INGGRIS", "ENGLISH"],
+    ["FIQIH", "FIQH"],
   ];
   for (const kelompok of kelompokSinonim) {
     const labelCocok = kelompok.some((kata) => a.includes(kata));
@@ -342,6 +343,7 @@ function KartuImportNilaiSementara({
   const [namaFile, setNamaFile] = useState("");
   const [fileNilai, setFileNilai] = useState<FileNilaiExcel | null>(null);
   const [pemetaan, setPemetaan] = useState<Record<string, string>>({});
+  const [pemetaanFiqih, setPemetaanFiqih] = useState<Record<string, string>>({});
   const [hasil, setHasil] = useState<{
     jenis: "pratinjau" | "selesai";
     data: HasilImportNilaiRaporSementara;
@@ -375,10 +377,21 @@ function KartuImportNilaiSementara({
       setNamaFile(file.name);
       setFileNilai(terbaca);
       setPemetaan(tebakPemetaanImport(terbaca.kolom, mapelAktif));
+      // Kolom berpasangan JILID: baris "Fiqih Junior" dipetakan ke mapel
+      // Fiqih Junior (tebakan nama); kosong bila mapel itu belum ada.
+      const mapelFiqih = mapelAktif.find((item) =>
+        ["FIQIH JUNIOR", "FIQH JUNIOR"].includes(normalisasiNamaMapel(item.nama)),
+      );
+      const fiqihBaru: Record<string, string> = {};
+      for (const kolom of terbaca.kolom) {
+        if (kolom.ada_jilid) fiqihBaru[kolom.kunci] = mapelFiqih ? String(mapelFiqih.id) : "";
+      }
+      setPemetaanFiqih(fiqihBaru);
     } catch (err) {
       setNamaFile("");
       setFileNilai(null);
       setPemetaan({});
+      setPemetaanFiqih({});
       onError(err instanceof Error ? err.message : "File Excel gagal dibaca.");
     } finally {
       setSibuk("");
@@ -394,6 +407,11 @@ function KartuImportNilaiSementara({
         kunci: kolom.kunci,
         label: kolom.label,
         mapel_id: pemetaan[kolom.kunci] ? Number(pemetaan[kolom.kunci]) : null,
+        ada_jilid: Boolean(kolom.ada_jilid),
+        mapel_fiqih_id:
+          kolom.ada_jilid && pemetaanFiqih[kolom.kunci]
+            ? Number(pemetaanFiqih[kolom.kunci])
+            : null,
       })),
       baris: fileNilai.baris,
     };
@@ -466,8 +484,10 @@ function KartuImportNilaiSementara({
         pencocokan nama siswa dan kelas umum, baru simpan. Nilai masuk ke
         periode <strong className="text-gray-900">{labelPeriode}</strong>{" "}
         sebagai nilai akhir langsung. Nilai kosong di Excel dilewati dan
-        tidak menghapus nilai lama; kolom JILID pada daftar Amtsilati
-        diabaikan.
+        tidak menghapus nilai lama. Pada daftar Amtsilati, baris yang
+        kolom JILID-nya berlabel <strong>Fiqih Junior</strong> (anak non
+        muqim) nilainya masuk mapel Fiqih Junior, baris lain tetap
+        Amtsilaty; tanda &ldquo;-&rdquo; dianggap kosong.
       </p>
       {pilihan.pakai_bobot ? (
         <p className="mt-3 rounded-xl bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
@@ -573,6 +593,53 @@ function KartuImportNilaiSementara({
                             Sementara sampai saklarnya dihidupkan di tab
                             Cetak Rapor.
                           </p>
+                        ) : null}
+                        {kolom.ada_jilid ? (
+                          <div className="mt-2">
+                            <label
+                              className="text-xs font-semibold text-gray-700"
+                              htmlFor={`fiqih-${kolom.kunci}`}
+                            >
+                              Baris berlabel Fiqih Junior (non muqim) →
+                            </label>
+                            <select
+                              id={`fiqih-${kolom.kunci}`}
+                              className={`${inputClass} mt-1`}
+                              value={pemetaanFiqih[kolom.kunci] ?? ""}
+                              aria-label={`Mapel Fiqih Junior untuk kolom ${kolom.label}`}
+                              onChange={(event) => {
+                                setPemetaanFiqih((lama) => ({
+                                  ...lama,
+                                  [kolom.kunci]: event.target.value,
+                                }));
+                                setHasil(null);
+                              }}
+                            >
+                              <option value="">Belum dipilih — nilai Fiqih Junior ditahan</option>
+                              {mapelAktif.map((item) => (
+                                <option
+                                  key={item.id}
+                                  value={item.id}
+                                  disabled={
+                                    terpilih === String(item.id) ||
+                                    terpakaiDiLain.has(String(item.id))
+                                  }
+                                >
+                                  {item.nama}
+                                </option>
+                              ))}
+                            </select>
+                            {!pemetaanFiqih[kolom.kunci] ? (
+                              <p className="mt-1 text-xs leading-5 text-amber-700">
+                                Bila file mempunyai baris Fiqih Junior,
+                                tambahkan dulu mapel <strong>Fiqih Junior</strong>{" "}
+                                di menu Kelompok &amp; Mapel lalu pilih di
+                                sini. Selama belum dipilih, nilai Fiqih
+                                Junior ditahan dan tidak dimasukkan ke
+                                Amtsilaty.
+                              </p>
+                            ) : null}
+                          </div>
                         ) : null}
                       </div>
                     </div>
@@ -684,6 +751,13 @@ function KartuImportNilaiSementara({
                 baris={hasil.data.duplikat.map(
                   (item) =>
                     `${item.nama} (${item.kelas_umum || "kelas kosong"}) muncul di baris ${item.baris.join(", ")}. Sisakan satu baris saja lalu import lagi.`,
+                )}
+              />
+              <DaftarMasalahImport
+                judul="Nilai Fiqih Junior ditahan — mapel Fiqih Junior belum dipilih"
+                baris={(hasil.data.fiqih_ditahan ?? []).map(
+                  (item) =>
+                    `Baris ${item.baris}: ${item.nama} (${item.kelas_umum}), nilai Fiqih Junior ${item.nilai} — tambahkan/pilih mapel Fiqih Junior pada pemetaan lalu import lagi. Nilai ini tidak dimasukkan ke Amtsilaty.`,
                 )}
               />
               <DaftarMasalahImport
@@ -1366,6 +1440,9 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
         body: JSON.stringify({
           mapel_nonaktif_ids: mapelMati,
           mapel_non_muqim_nonaktif_ids: mapelMatiNonMuqim,
+          mapel_saklar_ids: (pilihan?.mapel ?? [])
+            .filter((item) => item.aktif)
+            .map((item) => item.id),
           kkm: kkm.trim(),
           tanggal_diberikan: tanggal,
           alamat_kop: alamatKop.trim(),
@@ -1655,7 +1732,11 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
               dari cetakan siswa pada set itu; di pilihan Input Nilai mapel
               tetap ada selama hidup di minimal satu set. Di menu Rapor
               lama semua mapel tetap tampil seperti biasa dan nilainya
-              tidak hilang.
+              tidak hilang. Bawaannya: <strong>Fiqih Junior</strong> mati di
+              set Umum dan hidup di set Khusus Non Muqim, sedangkan
+              Amtsilaty dan Intensif Bahasa Arab mati di set Non Muqim —
+              anak non muqim hanya Fiqih Junior, B. Inggris, dan
+              Al-Qur'an. Saklar yang sudah kamu atur tidak diubah.
               {!bolehAtur
                 ? " Saklar ini hanya dapat diubah admin/pengelola."
                 : ""}

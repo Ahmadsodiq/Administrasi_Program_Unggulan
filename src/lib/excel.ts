@@ -573,21 +573,32 @@ export async function bacaFileExcel(file: File): Promise<BarisExcel[]> {
 // Dua format diterima:
 // 1. Format daftar nilai ASAS Ahmad: header dua baris, misalnya
 //    NO | Nama Siswa | Kelas Umum | AMTSILATI | (kosong) | AL-QUR'AN | ...
-//    dengan subheader JILID | NILAI di bawah AMTSILATI. Kolom JILID
-//    diabaikan, kolom NILAI memakai nama mapel pada header di atasnya.
+//    dengan subheader JILID | NILAI di bawah AMTSILATI. Kolom JILID diteruskan per baris
+//    (label "Fiqih Junior" = nilai Fiqih Junior anak non muqim),
+//    kolom NILAI memakai nama mapel pada header di atasnya.
 // 2. Format sederhana satu baris header:
 //    Nama Siswa | Kelas Umum | <nama mapel> | <nama mapel> | ...
 // Nilai kosong dikembalikan null (dilewati server, tidak menghapus nilai
 // lama); nilai teks seperti "80 (Tilawati)" diteruskan apa adanya agar
 // dilaporkan server sebagai nilai bermasalah, bukan ditebak di sini.
 
-export type KolomNilaiExcel = { kunci: string; label: string };
+export type KolomNilaiExcel = {
+  kunci: string;
+  label: string;
+  // Kolom NILAI yang berpasangan dengan kolom JILID di sebelahnya
+  // (daftar Amtsilati): baris berlabel "Fiqih Junior" pada kolom JILID
+  // nilainya adalah nilai Fiqih Junior anak non muqim, bukan Amtsilati.
+  ada_jilid?: boolean;
+};
 
 export type BarisNilaiExcel = {
   baris: number;
   nama: string;
   kelas_umum: string;
   nilai: Record<string, string | number | null>;
+  // Isi kolom JILID baris ini (mis. "Fiqih Junior", "Akselerasi",
+  // "JILID 3", "SAFINAH", atau kosong), diteruskan apa adanya.
+  jilid?: string;
 };
 
 export type FileNilaiExcel = {
@@ -664,6 +675,7 @@ export async function bacaFileNilaiExcel(file: File): Promise<FileNilaiExcel> {
 
   const kolomNilai: Array<KolomNilaiExcel & { indeks: number }> = [];
   let headerTerakhir = "";
+  let kolomJilid = -1;
   for (let kolom = 0; kolom < jumlahKolom; kolom += 1) {
     const judulAtas = teksSel(header, kolom);
     if (judulAtas) headerTerakhir = judulAtas;
@@ -674,7 +686,10 @@ export async function bacaFileNilaiExcel(file: File): Promise<FileNilaiExcel> {
     if (headerDuaBaris) {
       const sub = teksSel(barisKedua, kolom);
       const subNormal = normalisasiJudulKolom(sub);
-      if (subNormal === "JILID") continue;
+      if (subNormal === "JILID") {
+        kolomJilid = kolom;
+        continue;
+      }
       if (subNormal === "NILAI") label = headerTerakhir;
       else if (judulAtas && !sub) label = judulAtas;
       else if (!judulAtas && sub) label = sub;
@@ -687,6 +702,7 @@ export async function bacaFileNilaiExcel(file: File): Promise<FileNilaiExcel> {
       kunci: `kolom_${kolom}`,
       label: label.slice(0, 80),
       indeks: kolom,
+      ada_jilid: kolomJilid >= 0 && kolom === kolomJilid + 1,
     });
   }
   if (kolomNilai.length === 0) {
@@ -719,6 +735,7 @@ export async function bacaFileNilaiExcel(file: File): Promise<FileNilaiExcel> {
       nama,
       kelas_umum: teksSel(barisMentah, kolomKelas),
       nilai,
+      jilid: kolomJilid >= 0 ? teksSel(barisMentah, kolomJilid) : "",
     });
   }
   if (baris.length === 0) {
@@ -728,7 +745,11 @@ export async function bacaFileNilaiExcel(file: File): Promise<FileNilaiExcel> {
     throw new Error("Data lebih dari 1000 baris. Bagi file menjadi beberapa bagian.");
   }
   return {
-    kolom: kolomNilai.map(({ kunci, label }) => ({ kunci, label })),
+    kolom: kolomNilai.map(({ kunci, label, ada_jilid }) => ({
+      kunci,
+      label,
+      ada_jilid,
+    })),
     baris,
   };
 }

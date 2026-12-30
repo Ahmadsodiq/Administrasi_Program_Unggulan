@@ -6478,14 +6478,69 @@ async function ambilPengaturanRaporSementara(
       return [];
     }
   };
+  // Bawaan saklar mengikuti aturan Ahmad: Fiqih Junior khusus anak non
+  // muqim (mati di set Umum, hidup di set Khusus Non Muqim), sedangkan
+  // Amtsilaty dan Intensif Bahasa Arab bawaan mati di set Non Muqim
+  // (anak non muqim hanya Fiqih Junior, B. Inggris, Al-Qur'an).
+  // Pengaturan yang sudah disimpan Ahmad tidak ditimpa: daftar id mapel
+  // yang pernah ditampilkan pada kartu Saklar Mapel dicatat pada kunci
+  // rapor_sementara_saklar_diatur_ids saat saklar disimpan; mapel di
+  // luar daftar itu (mis. Fiqih Junior yang baru ditambahkan) memakai
+  // bawaan di atas, mapel di dalam daftar mengikuti daftar tersimpan.
+  // Data lama sebelum pencatatan itu ada: bawaan hanya diterapkan pada
+  // Fiqih Junior (mapel baru) dan, bila set Non Muqim belum pernah
+  // disimpan sama sekali, pada Amtsilaty/Bahasa Arab di set Non Muqim.
+  const namaNormal = (nama: string) =>
+    nama.toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+  const adalahFiqihJunior = (nama: string) =>
+    namaNormal(nama) === "FIQIH JUNIOR" || namaNormal(nama) === "FIQH JUNIOR";
+  const bawaanMatiNonMuqim = (nama: string) => {
+    const n = namaNormal(nama);
+    return n.includes("AMTSILAT") || n.includes("ARAB");
+  };
+  const tersimpanUmum = parseDaftarId(
+    pengaturan.rapor_sementara_mapel_nonaktif,
+  );
+  const tersimpanNonMuqim = parseDaftarId(
+    pengaturan.rapor_sementara_mapel_non_muqim_nonaktif,
+  );
+  const diaturMentah = pengaturan.rapor_sementara_saklar_diatur_ids;
+  const diaturIds = diaturMentah === undefined ? null : parseDaftarId(diaturMentah);
+  const setNonMuqimPernahDisimpan =
+    pengaturan.rapor_sementara_mapel_non_muqim_nonaktif !== undefined;
+  let mapelNonaktifIds = tersimpanUmum;
+  let mapelNonMuqimNonaktifIds = tersimpanNonMuqim;
+  try {
+    const mapelSemua = await db
+      .prepare("SELECT id, nama FROM mapel")
+      .all<{ id: number; nama: string }>();
+    const umum = new Set(tersimpanUmum);
+    const nonMuqim = new Set(tersimpanNonMuqim);
+    for (const mapel of mapelSemua.results ?? []) {
+      const belumDiatur = diaturIds !== null && !diaturIds.includes(mapel.id);
+      if (belumDiatur) {
+        if (adalahFiqihJunior(mapel.nama)) umum.add(mapel.id);
+        else umum.delete(mapel.id);
+        if (bawaanMatiNonMuqim(mapel.nama)) nonMuqim.add(mapel.id);
+        else nonMuqim.delete(mapel.id);
+      } else if (diaturIds === null) {
+        if (adalahFiqihJunior(mapel.nama)) {
+          umum.add(mapel.id);
+          nonMuqim.delete(mapel.id);
+        } else if (!setNonMuqimPernahDisimpan && bawaanMatiNonMuqim(mapel.nama)) {
+          nonMuqim.add(mapel.id);
+        }
+      }
+    }
+    mapelNonaktifIds = [...umum];
+    mapelNonMuqimNonaktifIds = [...nonMuqim];
+  } catch {
+    // Tabel mapel belum ada (sebelum SQL fondasi): pakai daftar tersimpan.
+  }
   return {
     kkm,
-    mapel_nonaktif_ids: parseDaftarId(
-      pengaturan.rapor_sementara_mapel_nonaktif,
-    ),
-    mapel_non_muqim_nonaktif_ids: parseDaftarId(
-      pengaturan.rapor_sementara_mapel_non_muqim_nonaktif,
-    ),
+    mapel_nonaktif_ids: mapelNonaktifIds,
+    mapel_non_muqim_nonaktif_ids: mapelNonMuqimNonaktifIds,
     tanggal_tersimpan: tanggalTersimpan,
     tanggal_diberikan: tanggalTersimpan ?? tanggalHariIniJakarta(),
     alamat_kop:
@@ -6702,6 +6757,23 @@ app.put(
       }
       const ids = [...new Set(daftar.map((nilai: unknown) => Number(nilai)))];
       await upsertPengaturan(c.env.DB, kunci, JSON.stringify(ids));
+    }
+    // Catat mapel yang saklarnya ditampilkan/diatur pada kiriman ini,
+    // supaya mapel baru sesudahnya (mis. Fiqih Junior) memakai saklar
+    // bawaan dan tidak menggeser pengaturan Ahmad yang sudah tersimpan.
+    if (Array.isArray(body?.mapel_saklar_ids)) {
+      const ids = [
+        ...new Set(
+          (body.mapel_saklar_ids as unknown[])
+            .map((nilai) => Number(nilai))
+            .filter((nilai) => Number.isInteger(nilai) && nilai > 0),
+        ),
+      ].slice(0, 500);
+      await upsertPengaturan(
+        c.env.DB,
+        "rapor_sementara_saklar_diatur_ids",
+        JSON.stringify(ids),
+      );
     }
     await upsertPengaturan(c.env.DB, "rapor_sementara_kkm", String(kkm));
     await upsertPengaturan(
@@ -6953,6 +7025,11 @@ type PemetaanImportNilai = {
   kunci: string;
   label: string;
   mapel_id: number | null;
+  // Kolom NILAI berpasangan kolom JILID (daftar Amtsilati): baris
+  // berlabel "Fiqih Junior" nilainya masuk mapel_fiqih_id (Fiqih Junior
+  // khusus anak non muqim), baris lain masuk mapel_id (Amtsilaty).
+  ada_jilid: boolean;
+  mapel_fiqih_id: number | null;
 };
 
 type BarisImportNilai = {
@@ -6960,6 +7037,7 @@ type BarisImportNilai = {
   nama: string;
   kelas_umum: string;
   nilai: Record<string, unknown>;
+  jilid: string;
 };
 
 function bacaKirimanImportNilai(body: JsonBody | null):
@@ -6989,13 +7067,30 @@ function bacaKirimanImportNilai(body: JsonBody | null):
       item?.mapel_id === null || item?.mapel_id === undefined
         ? null
         : Number(item.mapel_id);
+    const mapelFiqihId =
+      item?.mapel_fiqih_id === null || item?.mapel_fiqih_id === undefined
+        ? null
+        : Number(item.mapel_fiqih_id);
+    const adaJilid = item?.ada_jilid === true;
     if (!kunci || kunciTerlihat.has(kunci) || !label) {
       return { error: "Pemetaan kolom nilai tidak valid.", status: 400 };
     }
     if (mapelId !== null && (!Number.isInteger(mapelId) || mapelId <= 0)) {
       return { error: `Mapel untuk kolom ${label} tidak valid.`, status: 400 };
     }
-    if (mapelId !== null && mapelTerlihat.has(mapelId)) {
+    if (
+      mapelFiqihId !== null &&
+      (!Number.isInteger(mapelFiqihId) || mapelFiqihId <= 0 || mapelFiqihId === mapelId)
+    ) {
+      return {
+        error: `Mapel Fiqih Junior untuk kolom ${label} tidak valid. Pilih mapel Fiqih Junior yang berbeda dari mapel kolom ini.`,
+        status: 400,
+      };
+    }
+    if (
+      (mapelId !== null && mapelTerlihat.has(mapelId)) ||
+      (mapelFiqihId !== null && mapelTerlihat.has(mapelFiqihId))
+    ) {
       return {
         error:
           "Satu mapel dipilih untuk dua kolom Excel. Pilih mapel yang berbeda atau lewati salah satu kolom.",
@@ -7004,7 +7099,14 @@ function bacaKirimanImportNilai(body: JsonBody | null):
     }
     kunciTerlihat.add(kunci);
     if (mapelId !== null) mapelTerlihat.add(mapelId);
-    pemetaan.push({ kunci, label, mapel_id: mapelId });
+    if (mapelFiqihId !== null) mapelTerlihat.add(mapelFiqihId);
+    pemetaan.push({
+      kunci,
+      label,
+      mapel_id: mapelId,
+      ada_jilid: adaJilid,
+      mapel_fiqih_id: adaJilid ? mapelFiqihId : null,
+    });
   }
   if (mapelTerlihat.size === 0) {
     return {
@@ -7037,6 +7139,7 @@ function bacaKirimanImportNilai(body: JsonBody | null):
         item?.nilai && typeof item.nilai === "object"
           ? (item.nilai as Record<string, unknown>)
           : {},
+      jilid: typeof item?.jilid === "string" ? item.jilid.trim().slice(0, 60) : "",
     });
   }
   if (baris.length === 0) {
@@ -7069,9 +7172,13 @@ async function analisisImportNilaiRaporSementara(
       status: 503 as const,
     };
   }
-  const mapelIds = pemetaan
-    .map((item) => item.mapel_id)
-    .filter((id): id is number => id !== null);
+  const mapelIds = [
+    ...new Set(
+      pemetaan
+        .flatMap((item) => [item.mapel_id, item.mapel_fiqih_id])
+        .filter((id): id is number => id !== null),
+    ),
+  ];
   const [siswaResult, mapelResult, pengaturanRapor, pengaturanSementara] =
     await Promise.all([
       db
@@ -7102,6 +7209,12 @@ async function analisisImportNilaiRaporSementara(
         status: 400 as const,
       };
     }
+    if (item.mapel_fiqih_id !== null && !mapelPerId.has(item.mapel_fiqih_id)) {
+      return {
+        error: `Mapel Fiqih Junior untuk kolom ${item.label} tidak ditemukan. Muat ulang halaman lalu coba lagi.`,
+        status: 400 as const,
+      };
+    }
   }
   const peringatan: string[] = [];
   if (pengaturanRapor.pakai_bobot) {
@@ -7109,9 +7222,21 @@ async function analisisImportNilaiRaporSementara(
       `Saklar bobot periode ${periode.tahun_ajaran} semester ${periode.semester} sedang HIDUP. Nilai dari Excel tetap disimpan sebagai nilai akhir langsung, tetapi cetakan rapor memakai bobot Harian : Ujian (${pengaturanRapor.bobot_harian}:${pengaturanRapor.bobot_ujian}) sehingga nilai ini belum tampil di cetakan sampai saklar bobot dimatikan di menu Rapor > Pengaturan periode ini.`,
     );
   }
+  const adaBarisFiqihJunior = barisInput.some(
+    (baris) => normalisasiNamaImport(baris.jilid) === "FIQIH JUNIOR",
+  );
+  if (
+    adaBarisFiqihJunior &&
+    pemetaan.some((item) => item.ada_jilid && item.mapel_fiqih_id === null)
+  ) {
+    peringatan.push(
+      "File ini mempunyai baris berlabel Fiqih Junior (anak non muqim), tetapi mapel Fiqih Junior belum dipilih pada pemetaan kolom Amtsilati — kemungkinan mapel Fiqih Junior belum ditambahkan di menu Kelompok & Mapel. Nilai Fiqih Junior baris itu DITAHAN (tidak disimpan dan tidak dimasukkan ke Amtsilaty). Tambahkan mapel Fiqih Junior, pilih pada pemetaan, lalu import lagi; nilai lain tetap bisa disimpan sekarang.",
+    );
+  }
   for (const item of pemetaan) {
-    if (item.mapel_id === null) continue;
-    const mapel = mapelPerId.get(item.mapel_id)!;
+    for (const targetId of [item.mapel_id, item.mapel_fiqih_id]) {
+    if (targetId === null) continue;
+    const mapel = mapelPerId.get(targetId)!;
     const matiDiKeduaSet =
       pengaturanSementara.mapel_nonaktif_ids.includes(mapel.id) &&
       pengaturanSementara.mapel_non_muqim_nonaktif_ids.includes(mapel.id);
@@ -7123,6 +7248,7 @@ async function analisisImportNilaiRaporSementara(
       peringatan.push(
         `Saklar mapel ${mapel.nama} mati di kedua set (Umum dan Khusus Non Muqim); nilainya tetap disimpan dan tampil di menu Rapor lama, tetapi tidak tampil di cetakan Rapor Sementara sampai saklarnya dihidupkan minimal pada satu set di tab Cetak Rapor.`,
       );
+    }
     }
   }
 
@@ -7165,6 +7291,12 @@ async function analisisImportNilaiRaporSementara(
     kolom: string;
     nilai: string;
     pesan: string;
+  }> = [];
+  const fiqihDitahan: Array<{
+    baris: number;
+    nama: string;
+    kelas_umum: string;
+    nilai: string;
   }> = [];
   const siap: Array<{
     siswa_id: number;
@@ -7231,14 +7363,33 @@ async function analisisImportNilaiRaporSementara(
     }
     const siswa = persis[0];
     siswaCocok += 1;
+    const barisFiqihJunior =
+      normalisasiNamaImport(baris.jilid) === "FIQIH JUNIOR";
     for (const item of pemetaan) {
-      if (item.mapel_id === null) continue;
+      // Baris Fiqih Junior pada kolom berpasangan JILID masuk mapel
+      // Fiqih Junior; bila mapel itu belum dipetakan nilainya ditahan,
+      // tidak pernah dimasukkan ke Amtsilaty. Baris lain (Akselerasi,
+      // JILID 1-5, SAFINAH, kosong) tetap Amtsilaty seperti semula.
+      const targetFiqih = item.ada_jilid && barisFiqihJunior;
+      const targetMapelId = targetFiqih ? item.mapel_fiqih_id : item.mapel_id;
       const mentah = baris.nilai[item.kunci];
-      if (
+      const mentahKosong =
         mentah === null ||
         mentah === undefined ||
-        (typeof mentah === "string" && mentah.trim() === "")
-      ) {
+        (typeof mentah === "string" &&
+          ["", "-", "–", "—"].includes(mentah.trim()));
+      if (targetMapelId === null) {
+        if (targetFiqih && !mentahKosong) {
+          fiqihDitahan.push({
+            baris: baris.baris,
+            nama: baris.nama,
+            kelas_umum: baris.kelas_umum,
+            nilai: String(mentah).trim().slice(0, 40),
+          });
+        }
+        continue;
+      }
+      if (mentahKosong) {
         nilaiKosong += 1;
         continue;
       }
@@ -7252,7 +7403,7 @@ async function analisisImportNilaiRaporSementara(
           baris: baris.baris,
           nama: baris.nama,
           kelas_umum: baris.kelas_umum,
-          kolom: item.label,
+          kolom: targetFiqih ? `${item.label} (Fiqih Junior)` : item.label,
           nilai: teks.slice(0, 40),
           pesan: Number.isFinite(angka)
             ? "Nilai di luar 0–100."
@@ -7262,13 +7413,13 @@ async function analisisImportNilaiRaporSementara(
       }
       siap.push({
         siswa_id: siswa.id,
-        mapel_id: item.mapel_id,
+        mapel_id: targetMapelId,
         kelompok_id: siswa.kelas_id ?? null,
         nilai: bulatkanSatuDesimal(angka),
       });
       jumlahPerMapel.set(
-        item.mapel_id,
-        (jumlahPerMapel.get(item.mapel_id) ?? 0) + 1,
+        targetMapelId,
+        (jumlahPerMapel.get(targetMapelId) ?? 0) + 1,
       );
     }
   }
@@ -7287,19 +7438,38 @@ async function analisisImportNilaiRaporSementara(
       kelas_beda: kelasBeda.length,
       duplikat: duplikat.reduce((total, item) => total + item.baris.length, 0),
       nilai_bermasalah: nilaiBermasalah.length,
+      fiqih_ditahan: fiqihDitahan.length,
     },
-    per_mapel: pemetaan
-      .filter((item) => item.mapel_id !== null)
-      .map((item) => ({
-        kolom: item.label,
-        mapel_id: item.mapel_id,
-        mapel_nama: mapelPerId.get(item.mapel_id!)?.nama ?? "",
-        jumlah: jumlahPerMapel.get(item.mapel_id!) ?? 0,
-      })),
+    per_mapel: pemetaan.flatMap((item) => {
+      const hasil: Array<{
+        kolom: string;
+        mapel_id: number;
+        mapel_nama: string;
+        jumlah: number;
+      }> = [];
+      if (item.mapel_id !== null) {
+        hasil.push({
+          kolom: item.label,
+          mapel_id: item.mapel_id,
+          mapel_nama: mapelPerId.get(item.mapel_id)?.nama ?? "",
+          jumlah: jumlahPerMapel.get(item.mapel_id) ?? 0,
+        });
+      }
+      if (item.mapel_fiqih_id !== null) {
+        hasil.push({
+          kolom: `${item.label} (baris Fiqih Junior)`,
+          mapel_id: item.mapel_fiqih_id,
+          mapel_nama: mapelPerId.get(item.mapel_fiqih_id)?.nama ?? "",
+          jumlah: jumlahPerMapel.get(item.mapel_fiqih_id) ?? 0,
+        });
+      }
+      return hasil;
+    }),
     tidak_ditemukan: tidakDitemukan,
     kelas_beda: kelasBeda,
     duplikat,
     nilai_bermasalah: nilaiBermasalah,
+    fiqih_ditahan: fiqihDitahan,
     siap,
   };
 }
