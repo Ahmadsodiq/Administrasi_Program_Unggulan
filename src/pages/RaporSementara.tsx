@@ -102,17 +102,21 @@ function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
           <p>PROGRAM UNGGULAN</p>
         </div>
         <table class="identitas">
+          <colgroup>
+            <col style="width:14%"><col style="width:47.1%">
+            <col style="width:17.5%"><col style="width:21.4%">
+          </colgroup>
           <tr>
             <td class="label">No. Absen</td><td class="isi">: ${siswa.no_absen ?? "-"}</td>
-            <td class="label">Kelas</td><td>: ${escapeHtml(siswa.kelas_tampil)}</td>
+            <td class="label-kanan">Kelas</td><td>: ${escapeHtml(siswa.kelas_tampil)}</td>
           </tr>
           <tr>
             <td class="label">Nama Siswa</td><td class="isi">: ${escapeHtml(siswa.nama.toUpperCase())}</td>
-            <td class="label">Semester</td><td>: ${semesterLabel}</td>
+            <td class="label-kanan">Semester</td><td>: ${semesterLabel}</td>
           </tr>
           <tr>
             <td class="label">No. Induk</td><td class="isi">: ${escapeHtml(siswa.nis ?? "-")}</td>
-            <td class="label">Tahun Pelajaran</td><td>: ${escapeHtml(data.periode.tahun_ajaran)}</td>
+            <td class="label-kanan">Tahun Pelajaran</td><td>: ${escapeHtml(data.periode.tahun_ajaran)}</td>
           </tr>
           <tr>
             <td class="label">NISN</td><td class="isi">: ${escapeHtml(siswa.nisn ?? "0")}</td>
@@ -199,10 +203,16 @@ function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
   .kop .kabupaten { font-size: 13.5pt; font-weight: bold; margin-top: 5px; }
   .kotak-judul { border: 1.5px solid #000; text-align: center; padding: 8px; margin-bottom: 12px; }
   .kotak-judul p { margin: 2px 0; font-size: 14.5pt; font-weight: bold; letter-spacing: 0.4px; }
+  /* Kolom kanan identitas (Kelas/Semester/Tahun Pelajaran) mulai di
+     61,1% lebar isi, lurus sejajar vertikal dengan tempat+tanggal
+     pada kolom Wali Kelas di blok TTD bawah (geser 14mm + kolom kiri
+     58% dari sisa lebar). Kolom isi kiri jadi jauh lebih lebar
+     (47,1%) agar nama siswa panjang muat tanpa menabrak kolom kanan;
+     label kanan 17,5% membuat "Tahun Pelajaran" tetap satu baris. */
   table.identitas { width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 10px; font-size: 12.5pt; }
   table.identitas td { padding: 1px 0; vertical-align: top; }
-  table.identitas td.label { width: 17%; }
-  table.identitas td.isi { width: 36%; }
+  table.identitas td.isi { padding-right: 3mm; }
+  table.identitas td.label-kanan { white-space: nowrap; }
   /* table-layout fixed: lebar kolom persen dihitung dari lebar tabel
      termasuk padding/border sel, jadi totalnya tidak pernah melebihi
      lebar halaman dan garis kanan selalu utuh di Scale 100%. */
