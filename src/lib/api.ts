@@ -473,12 +473,27 @@ export type PengaturanRaporSementara = {
 export type PilihanRaporSementara = {
   ok: boolean;
   kelompok: Array<{ id: number; nama: string }>;
+  mapel: Array<{ id: number; nama: string; aktif: boolean }>;
   kelas_umum: Array<{ id: number; nama: string }>;
   kelas_umum_siap: boolean;
   pengaturan: PengaturanRaporSementara;
   pakai_bobot: boolean;
   tempat: string;
   nama_kepala: string;
+};
+
+// Tab Input Nilai Rapor Sementara memakai baris nilai yang sama dengan
+// menu Rapor lama (satu sumber data), ditambah KKM untuk penanda
+// Tuntas/Tidak Tuntas.
+export type DataNilaiRaporSementara = {
+  ok: boolean;
+  periode: { tahun_ajaran: string; semester: SemesterRapor };
+  kelompok: { id: number; nama: string };
+  mapel: { id: number; nama: string };
+  pengaturan: PengaturanRapor;
+  kkm: number;
+  baris: BarisNilaiRapor[];
+  total: number;
 };
 
 export type NilaiRaporSementara = {

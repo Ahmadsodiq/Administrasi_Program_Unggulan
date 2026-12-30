@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
 import type {
+  BarisNilaiRapor,
   DataCetakRaporSementara,
+  DataNilaiRaporSementara,
   PengaturanPublik,
   PilihanRaporSementara,
   Saklar,
@@ -190,6 +192,437 @@ function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
   jendela.document.close();
 }
 
+type IsianNilaiSementara = { harian: string; ujian: string; akhir: string };
+
+// Tab Input Nilai: datanya satu sumber dengan menu Rapor lama, jadi nilai
+// yang diisi di sini langsung tampil di Rapor lama dan di cetakan
+// sementara. Deskripsi tidak diisi di sini dan tidak pernah terhapus oleh
+// simpan dari tab ini (server mempertahankannya).
+function TabInputNilaiSementara({
+  pilihan,
+  periodeQuery,
+  onError,
+  onSukses,
+}: {
+  pilihan: PilihanRaporSementara;
+  periodeQuery: string;
+  onError: (pesan: string) => void;
+  onSukses: (pesan: string) => void;
+}) {
+  const [kelompokId, setKelompokId] = useState<number | null>(null);
+  const [mapelId, setMapelId] = useState<number | null>(null);
+  const [baris, setBaris] = useState<BarisNilaiRapor[]>([]);
+  const [isian, setIsian] = useState<Record<number, IsianNilaiSementara>>({});
+  const [pakaiBobot, setPakaiBobot] = useState(pilihan.pakai_bobot);
+  const [bobotHarian, setBobotHarian] = useState(60);
+  const [bobotUjian, setBobotUjian] = useState(40);
+  const [kkm, setKkm] = useState(pilihan.pengaturan.kkm);
+  const [memuat, setMemuat] = useState(false);
+  const [menyimpan, setMenyimpan] = useState(false);
+
+  const muat = useCallback(async () => {
+    if (!kelompokId || !mapelId) {
+      setBaris([]);
+      setIsian({});
+      return;
+    }
+    setMemuat(true);
+    onError("");
+    try {
+      const data = await api<DataNilaiRaporSementara>(
+        `/api/rapor-sementara/nilai?kelompok_id=${kelompokId}&mapel_id=${mapelId}&${periodeQuery}`,
+      );
+      setBaris(data.baris);
+      setPakaiBobot(data.pengaturan.pakai_bobot);
+      setBobotHarian(data.pengaturan.bobot_harian);
+      setBobotUjian(data.pengaturan.bobot_ujian);
+      setKkm(data.kkm);
+      setIsian(
+        Object.fromEntries(
+          data.baris.map((row) => [
+            row.id,
+            {
+              harian: row.nilai_harian === null ? "" : String(row.nilai_harian),
+              ujian: row.nilai_ujian === null ? "" : String(row.nilai_ujian),
+              akhir:
+                row.nilai_akhir_langsung === null
+                  ? ""
+                  : String(row.nilai_akhir_langsung),
+            },
+          ]),
+        ),
+      );
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Daftar nilai gagal dimuat.");
+    } finally {
+      setMemuat(false);
+    }
+  }, [kelompokId, mapelId, periodeQuery, onError]);
+
+  useEffect(() => {
+    muat();
+  }, [muat]);
+
+  const kotor = useMemo(
+    () =>
+      baris.some((row) => {
+        const isi = isian[row.id];
+        if (!isi) return false;
+        const sama = (teks: string, nilai: number | null) =>
+          teks.trim() === (nilai === null ? "" : String(nilai));
+        return pakaiBobot
+          ? !sama(isi.harian, row.nilai_harian) || !sama(isi.ujian, row.nilai_ujian)
+          : !sama(isi.akhir, row.nilai_akhir_langsung);
+      }),
+    [baris, isian, pakaiBobot],
+  );
+
+  function gantiPilihan(aksi: () => void) {
+    if (
+      kotor &&
+      !window.confirm(
+        "Ada nilai yang belum disimpan. Pindah pilihan akan membuang isian itu. Lanjutkan?",
+      )
+    ) {
+      return;
+    }
+    aksi();
+  }
+
+  const ringkasan = useMemo(() => {
+    let terisi = 0;
+    let sebagian = 0;
+    let kosong = 0;
+    for (const row of baris) {
+      const isi = isian[row.id];
+      if (!pakaiBobot) {
+        if (isi?.akhir.trim()) terisi += 1;
+        else kosong += 1;
+        continue;
+      }
+      const adaHarian = Boolean(isi?.harian.trim());
+      const adaUjian = Boolean(isi?.ujian.trim());
+      if (adaHarian && adaUjian) terisi += 1;
+      else if (adaHarian || adaUjian) sebagian += 1;
+      else kosong += 1;
+    }
+    return { terisi, sebagian, kosong };
+  }, [baris, isian, pakaiBobot]);
+
+  function ubahIsian(id: number, kunci: keyof IsianNilaiSementara, nilai: string) {
+    setIsian((lama) => ({
+      ...lama,
+      [id]: {
+        ...(lama[id] ?? { harian: "", ujian: "", akhir: "" }),
+        [kunci]: nilai,
+      },
+    }));
+  }
+
+  function akhirTampil(isi: IsianNilaiSementara): number | null {
+    const angka = (teks: string) =>
+      teks.trim() && Number.isFinite(Number(teks.replace(",", ".")))
+        ? Number(teks.replace(",", "."))
+        : null;
+    if (!pakaiBobot) {
+      const akhir = angka(isi.akhir);
+      return akhir === null ? null : Math.round(akhir * 10) / 10;
+    }
+    const harian = angka(isi.harian);
+    const ujian = angka(isi.ujian);
+    if (harian === null || ujian === null) return null;
+    return Math.round(((harian * bobotHarian + ujian * bobotUjian) / 100) * 10) / 10;
+  }
+
+  async function simpan() {
+    if (!kelompokId || !mapelId || menyimpan) return;
+    for (const row of baris) {
+      const isi = isian[row.id];
+      const kolomDiperiksa = pakaiBobot
+        ? [isi?.harian ?? "", isi?.ujian ?? ""]
+        : [isi?.akhir ?? ""];
+      for (const teks of kolomDiperiksa) {
+        if (teks.trim() === "") continue;
+        const angka = Number(teks.replace(",", "."));
+        if (!Number.isFinite(angka) || angka < 0 || angka > 100) {
+          onError(`Nilai ${row.nama} harus angka 0–100 atau dikosongkan.`);
+          return;
+        }
+      }
+    }
+    setMenyimpan(true);
+    onError("");
+    onSukses("");
+    try {
+      const params = new URLSearchParams(periodeQuery);
+      const data = await api<{ ok: boolean; message: string }>(
+        "/api/rapor-sementara/nilai",
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            kelompok_id: kelompokId,
+            mapel_id: mapelId,
+            tahun_ajaran: params.get("tahun_ajaran"),
+            semester: params.get("semester"),
+            // Hanya kolom mode aktif yang dikirim; deskripsi dan kolom
+            // mode lain dipertahankan server apa adanya.
+            baris: baris.map((row) =>
+              pakaiBobot
+                ? {
+                    siswa_id: row.id,
+                    nilai_harian: isian[row.id]?.harian.trim()
+                      ? Number(isian[row.id].harian.replace(",", "."))
+                      : null,
+                    nilai_ujian: isian[row.id]?.ujian.trim()
+                      ? Number(isian[row.id].ujian.replace(",", "."))
+                      : null,
+                  }
+                : {
+                    siswa_id: row.id,
+                    nilai_akhir_langsung: isian[row.id]?.akhir.trim()
+                      ? Number(isian[row.id].akhir.replace(",", "."))
+                      : null,
+                  },
+            ),
+          }),
+        },
+      );
+      onSukses(
+        `${data.message} Nilai yang sama tampil di menu Rapor dan langsung dipakai cetakan sementara di tab Cetak Rapor.`,
+      );
+      await muat();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Nilai gagal disimpan.");
+    } finally {
+      setMenyimpan(false);
+    }
+  }
+
+  const inputAngka =
+    "w-16 rounded-lg border border-gray-300 bg-white px-2 py-2 text-center text-base text-gray-900 outline-none transition focus:border-yellow-500 focus:ring-2 focus:ring-yellow-100";
+
+  return (
+    <section className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-5">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label className={labelClass}>Kelompok</label>
+          <select
+            className={inputClass}
+            value={kelompokId ?? ""}
+            onChange={(event) =>
+              gantiPilihan(() =>
+                setKelompokId(event.target.value ? Number(event.target.value) : null),
+              )
+            }
+          >
+            <option value="">— Pilih kelompok —</option>
+            {pilihan.kelompok.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.nama}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className={labelClass}>Mapel / program</label>
+          <select
+            className={inputClass}
+            value={mapelId ?? ""}
+            onChange={(event) =>
+              gantiPilihan(() =>
+                setMapelId(event.target.value ? Number(event.target.value) : null),
+              )
+            }
+          >
+            <option value="">— Pilih mapel —</option>
+            {pilihan.mapel.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.nama}
+                {item.aktif ? "" : " (nonaktif)"}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      <p className="mt-3 text-sm leading-6 text-gray-600">
+        Daftar berisi anggota utama kelompok ditambah siswa cabang masuk
+        (berlabel Cabang).{" "}
+        {pakaiBobot ? (
+          <>
+            Mode bobot hidup: isi Harian dan Ujian, nilai akhir dihitung
+            bobot {bobotHarian}:{bobotUjian}.
+          </>
+        ) : (
+          <>
+            Saklar bobot mati: isi <strong>Nilai Akhir</strong> langsung
+            sesuai nilai yang sudah matang/fix.
+          </>
+        )}{" "}
+        KKM {formatAngka(kkm)}: nilai mencapai KKM berpenanda Tuntas, di
+        bawahnya Tidak Tuntas, kosong berarti belum dipelajari — sama seperti
+        cetakannya. Deskripsi tetap diisi di menu Rapor dan tidak terhapus
+        oleh simpan di sini.
+      </p>
+
+      {!kelompokId || !mapelId ? (
+        <p className="mt-4 rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-600">
+          Pilih kelompok dan mapel untuk mulai mengisi nilai.
+        </p>
+      ) : memuat ? (
+        <p className="mt-4 text-sm text-gray-500">Memuat daftar siswa...</p>
+      ) : baris.length === 0 ? (
+        <p className="mt-4 rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-600">
+          Kelompok ini belum punya siswa aktif. Isi anggotanya dulu di menu
+          Kelompok &amp; Mapel.
+        </p>
+      ) : (
+        <>
+          <div className="mt-4 overflow-x-auto rounded-xl border border-gray-200">
+            <table
+              className={`${pakaiBobot ? "min-w-[640px]" : "min-w-[540px]"} w-full text-left text-sm`}
+            >
+              <thead className="bg-gray-50 text-xs uppercase tracking-wide text-gray-500">
+                <tr>
+                  <th className="sticky left-0 z-10 w-10 bg-gray-50 px-2 py-2.5 text-center">
+                    No
+                  </th>
+                  <th className="sticky left-10 z-10 min-w-36 max-w-44 bg-gray-50 px-2 py-2.5">
+                    Nama Siswa
+                  </th>
+                  <th className="px-2 py-2.5">Kelas Umum</th>
+                  {pakaiBobot ? (
+                    <>
+                      <th className="px-2 py-2.5 text-center">Harian</th>
+                      <th className="px-2 py-2.5 text-center">Ujian</th>
+                      <th className="px-2 py-2.5 text-center">Akhir</th>
+                    </>
+                  ) : (
+                    <th className="px-2 py-2.5 text-center">Nilai Akhir</th>
+                  )}
+                  <th className="px-2 py-2.5 text-center">Keterangan</th>
+                </tr>
+              </thead>
+              <tbody>
+                {baris.map((row, indeks) => {
+                  const isi = isian[row.id] ?? { harian: "", ujian: "", akhir: "" };
+                  const akhir = akhirTampil(isi);
+                  const keterangan =
+                    akhir === null || akhir <= 0
+                      ? {
+                          teks: "Belum dipelajari",
+                          kelas: "bg-gray-100 text-gray-600",
+                        }
+                      : akhir >= kkm
+                        ? { teks: "Tuntas", kelas: "bg-green-100 text-green-800" }
+                        : {
+                            teks: "Tidak Tuntas",
+                            kelas: "bg-red-100 text-red-800",
+                          };
+                  return (
+                    <tr key={row.id} className="border-t border-gray-100">
+                      <td className="sticky left-0 z-10 bg-white px-2 py-2 text-center text-gray-500">
+                        {indeks + 1}
+                      </td>
+                      <td className="sticky left-10 z-10 max-w-44 bg-white px-2 py-2">
+                        <span className="block truncate font-medium text-gray-900">
+                          {row.nama}
+                        </span>
+                        {row.cabang ? (
+                          <span className="mt-0.5 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                            Cabang
+                            {row.nama_hari_cabang.length > 0
+                              ? ` · ${row.nama_hari_cabang.join(", ")}`
+                              : ""}
+                            {row.kelompok_nama
+                              ? ` · utama: ${row.kelompok_nama}`
+                              : ""}
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-2 text-gray-600">
+                        {row.kelas_umum_nama ?? "—"}
+                      </td>
+                      {pakaiBobot ? (
+                        <>
+                          <td className="px-2 py-2 text-center">
+                            <input
+                              className={inputAngka}
+                              inputMode="decimal"
+                              value={isi.harian}
+                              onChange={(event) =>
+                                ubahIsian(row.id, "harian", event.target.value)
+                              }
+                              aria-label={`Nilai harian ${row.nama}`}
+                            />
+                          </td>
+                          <td className="px-2 py-2 text-center">
+                            <input
+                              className={inputAngka}
+                              inputMode="decimal"
+                              value={isi.ujian}
+                              onChange={(event) =>
+                                ubahIsian(row.id, "ujian", event.target.value)
+                              }
+                              aria-label={`Nilai ujian ${row.nama}`}
+                            />
+                          </td>
+                          <td className="px-2 py-2 text-center font-semibold text-gray-900">
+                            {akhir === null ? "—" : formatAngka(akhir)}
+                          </td>
+                        </>
+                      ) : (
+                        <td className="px-2 py-2 text-center">
+                          <input
+                            className={`${inputAngka} w-20 font-semibold`}
+                            inputMode="decimal"
+                            value={isi.akhir}
+                            onChange={(event) =>
+                              ubahIsian(row.id, "akhir", event.target.value)
+                            }
+                            aria-label={`Nilai akhir ${row.nama}`}
+                          />
+                        </td>
+                      )}
+                      <td className="whitespace-nowrap px-2 py-2 text-center">
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${keterangan.kelas}`}
+                        >
+                          {keterangan.teks}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="sticky bottom-0 mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white/95 px-4 py-3 shadow-sm backdrop-blur">
+            <p className="text-sm text-gray-600">
+              <strong className="text-gray-900">{ringkasan.terisi}</strong> terisi
+              {pakaiBobot ? <> · {ringkasan.sebagian} sebagian</> : null} ·{" "}
+              {ringkasan.kosong} kosong dari {baris.length} siswa
+              {kotor ? (
+                <span className="font-semibold text-amber-700">
+                  {" "}
+                  · belum disimpan
+                </span>
+              ) : null}
+            </p>
+            <button
+              type="button"
+              className={`${tombolUtama} ml-auto min-h-11`}
+              disabled={menyimpan}
+              onClick={simpan}
+            >
+              {menyimpan ? "Menyimpan..." : "Simpan nilai"}
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 export default function RaporSementara({ user, pengaturan, saklar }: Props) {
   const bolehAtur = user.role === "admin" || user.role === "pengelola";
   const [tahunAjaran, setTahunAjaran] = useState(pengaturan.tahun_ajaran);
@@ -208,6 +641,8 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
   const [siswaTerpilih, setSiswaTerpilih] = useState<Siswa | null>(null);
   const [error, setError] = useState("");
   const [sukses, setSukses] = useState("");
+  const [tab, setTab] = useState<"input" | "cetak">("input");
+  const [periodeTerapkan, setPeriodeTerapkan] = useState("");
   const [memuat, setMemuat] = useState(true);
   const [menyimpan, setMenyimpan] = useState(false);
   const [memproses, setMemproses] = useState(false);
@@ -223,6 +658,7 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
       `/api/rapor-sementara/pilihan?${query}`,
     );
     setPilihan(data);
+    setPeriodeTerapkan(query);
     setKkm(String(data.pengaturan.kkm));
     setTanggal(data.pengaturan.tanggal_diberikan);
     setAlamatKop(data.pengaturan.alamat_kop);
@@ -324,7 +760,7 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
     setSukses("");
     try {
       const data = await api<DataCetakRaporSementara>(
-        `/api/rapor-sementara/cetak?sumber=${sumber}&id=${targetId}&${periodeQuery}`,
+        `/api/rapor-sementara/cetak?sumber=${sumber}&id=${targetId}&${periodeTerapkan || periodeQuery}`,
       );
       if (data.daftar.length === 0) {
         setError("Belum ada siswa aktif pada daftar ini, tidak ada rapor yang dicetak.");
@@ -352,10 +788,11 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
         <p className="mt-1 text-sm leading-6 text-gray-600">
           Cetak Pencapaian Kompetensi Peserta Didik Program Unggulan dengan
           format KKM, nilai angka dan huruf, serta keterangan Tuntas/Tidak
-          Tuntas. Nilai tetap diinput di menu <strong>Rapor</strong> seperti
-          biasa
+          Tuntas. Nilai bisa diinput langsung di tab{" "}
+          <strong>Input Nilai</strong> di bawah — datanya satu sumber dengan
+          menu Rapor, jadi tampil juga di sana
           {pilihan && !pilihan.pakai_bobot
-            ? " (saklar bobot periode ini mati, jadi nilai akhir langsung yang dipakai)"
+            ? " (saklar bobot periode ini mati, jadi nilai akhir langsung yang diisi)"
             : " (mengikuti saklar bobot periode ini)"}
           ; mapel yang belum ada nilainya tampil 0 dengan keterangan
           &ldquo;Mapel ini belum dipelajari&rdquo;.
@@ -408,6 +845,39 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
         </section>
       ) : (
         <>
+          <div className="flex gap-2" role="tablist" aria-label="Bagian Rapor Sementara">
+            {(
+              [
+                ["input", "Input Nilai"],
+                ["cetak", "Cetak Rapor"],
+              ] as Array<["input" | "cetak", string]>
+            ).map(([kunci, label]) => (
+              <button
+                key={kunci}
+                type="button"
+                role="tab"
+                aria-selected={tab === kunci}
+                onClick={() => setTab(kunci)}
+                className={`min-h-11 flex-1 rounded-xl px-3 py-2 text-sm font-semibold transition ${
+                  tab === kunci
+                    ? "bg-gray-900 text-white"
+                    : "border border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {tab === "input" ? (
+            <TabInputNilaiSementara
+              pilihan={pilihan}
+              periodeQuery={periodeTerapkan || periodeQuery}
+              onError={setError}
+              onSukses={setSukses}
+            />
+          ) : (
+            <>
           <section className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-5">
             <h4 className="text-sm font-bold text-gray-900">
               KKM, tanggal, dan kop cetakan
@@ -610,6 +1080,8 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
               ) : null}
             </div>
           </section>
+            </>
+          )}
         </>
       )}
     </div>

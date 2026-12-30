@@ -5493,12 +5493,13 @@ type NilaiRaporRow = {
   deskripsi: string | null;
 };
 
-app.get(
-  "/api/rapor/nilai",
-  requireAuth,
-  requireMenuRapor,
-  requireRaporSiap(),
-  async (c) => {
+// Daftar nilai satu kelompok+mapel. Dipakai menu Rapor lama dan tab
+// Input Nilai Rapor Sementara: datanya satu sumber (rapor_nilai periode
+// yang sama), jadi input di mana pun tampil di kedua menu.
+async function balasNilaiRapor(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+  sementara = false,
+) {
     const periode = periodeDariNilai(
       c.req.query("tahun_ajaran"),
       c.req.query("semester"),
@@ -5563,10 +5564,20 @@ app.get(
       kelompok,
       mapel,
       pengaturan,
+      ...(sementara
+        ? { kkm: (await ambilPengaturanRaporSementara(c.env.DB)).kkm }
+        : {}),
       baris,
       total: baris.length,
     });
-  },
+}
+
+app.get(
+  "/api/rapor/nilai",
+  requireAuth,
+  requireMenuRapor,
+  requireRaporSiap(),
+  (c) => balasNilaiRapor(c),
 );
 
 const MAKS_BARIS_RAPOR = 1000;
@@ -5578,12 +5589,13 @@ function nilaiKomponenDari(value: unknown): number | null | undefined {
   return bulatkanSatuDesimal(angka);
 }
 
-app.put(
-  "/api/rapor/nilai",
-  requireAuth,
-  requireMenuRapor,
-  requireRaporSiap(),
-  async (c) => {
+// Simpan nilai satu kelompok+mapel. Dari Rapor Sementara (sementara=true)
+// deskripsi tidak ikut diisi, jadi deskripsi lama dipertahankan apa adanya
+// dan tidak pernah terhapus oleh simpan dari menu itu.
+async function simpanNilaiRapor(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+  sementara = false,
+) {
     const body = await readJson(c);
     if (!body) return c.json({ ok: false, message: "Data tidak valid." }, 400);
     const periode = periodeDariNilai(body.tahun_ajaran, body.semester);
@@ -5695,7 +5707,9 @@ app.put(
         nilai_harian: harian,
         nilai_ujian: ujian,
         nilai_akhir_langsung: akhirLangsung,
-        deskripsi: teksOpsional(item.deskripsi, 500),
+        deskripsi: sementara
+          ? (lama?.deskripsi ?? null)
+          : teksOpsional(item.deskripsi, 500),
       });
     }
     const pernyataan: D1PreparedStatement[] = [];
@@ -5779,7 +5793,14 @@ app.put(
       dihapus,
       message: `Nilai ${mapel.nama} kelompok ${kelompok.nama} tersimpan untuk ${tersimpan} siswa${dihapus > 0 ? `, ${dihapus} baris kosong dibersihkan` : ""}.`,
     });
-  },
+}
+
+app.put(
+  "/api/rapor/nilai",
+  requireAuth,
+  requireMenuRapor,
+  requireRaporSiap(),
+  (c) => simpanNilaiRapor(c),
 );
 
 async function rosterSumberRapor(
@@ -6427,11 +6448,14 @@ app.get(
     );
     if (!periode) return c.json({ ok: false, message: PESAN_PERIODE }, 400);
     const kelasUmumAda = await kelasUmumSiap(c.env.DB);
-    const [kelompok, kelasUmum, pengaturanSementara, pengaturanRapor] =
+    const [kelompok, mapel, kelasUmum, pengaturanSementara, pengaturanRapor] =
       await Promise.all([
         c.env.DB.prepare(
           "SELECT id, nama FROM kelas WHERE aktif = 1 ORDER BY nama COLLATE NOCASE",
         ).all<{ id: number; nama: string }>(),
+        c.env.DB.prepare(
+          "SELECT id, nama, aktif FROM mapel ORDER BY aktif DESC, nama COLLATE NOCASE",
+        ).all<{ id: number; nama: string; aktif: number }>(),
         kelasUmumAda
           ? c.env.DB.prepare(
               "SELECT id, nama FROM kelas_umum WHERE aktif = 1 ORDER BY nama COLLATE NOCASE",
@@ -6445,6 +6469,11 @@ app.get(
     return c.json({
       ok: true,
       kelompok: kelompok.results ?? [],
+      mapel: (mapel.results ?? []).map((row) => ({
+        id: row.id,
+        nama: row.nama,
+        aktif: row.aktif === 1,
+      })),
       kelas_umum: kelasUmum.results ?? [],
       kelas_umum_siap: kelasUmumAda,
       pengaturan: pengaturanSementara,
@@ -6517,6 +6546,26 @@ app.put(
       message: "Pengaturan Rapor Sementara tersimpan.",
     });
   },
+);
+
+// Input Nilai di Rapor Sementara: data yang sama dengan menu Rapor lama,
+// tetapi gerbangnya saklar menu rapor_sementara saja (saklar menu Rapor
+// lama mati tidak menutup input di sini, dan sebaliknya). Semua peran
+// yang masuk boleh input, sama seperti Input Nilai Rapor lama.
+app.get(
+  "/api/rapor-sementara/nilai",
+  requireAuth,
+  requireMenuRaporSementara,
+  requireRaporSiap(),
+  (c) => balasNilaiRapor(c, true),
+);
+
+app.put(
+  "/api/rapor-sementara/nilai",
+  requireAuth,
+  requireMenuRaporSementara,
+  requireRaporSiap(),
+  (c) => simpanNilaiRapor(c, true),
 );
 
 app.get(
