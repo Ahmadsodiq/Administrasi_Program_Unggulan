@@ -6919,6 +6919,466 @@ app.get(
   },
 );
 
+// ===== Import Excel nilai di Rapor Sementara =====
+// Ahmad mengunggah daftar nilai ASAS (nilai matang/fix) dari Excel:
+// file dibaca di browser, kolom nilai dipetakan ke mapel aplikasi oleh
+// pengguna, lalu server mencocokkan siswa berdasarkan nama ternormalisasi
+// + kelas umum. Nilai ditulis ke rapor_nilai.nilai_akhir (nilai akhir
+// langsung) periode terpilih; nilai kosong dilewati dan tidak menghapus
+// nilai lama, deskripsi/Harian/Ujian lama utuh, kelompok_id baris lama
+// utuh dan baris baru mengikuti kelompok utama siswa. Semua data yang
+// dibutuhkan dimuat sekali di awal (siswa, mapel, pengaturan), lalu
+// pencocokan di memori dan penulisan DB.batch per 100 — tidak ada query
+// per baris, aman untuk file 378 siswa / 1007 nilai.
+
+const MAKS_BARIS_IMPORT_NILAI = 1000;
+const MAKS_KOLOM_IMPORT_NILAI = 20;
+
+function normalisasiNamaImport(teks: unknown): string {
+  return String(teks ?? "")
+    .replace(/['’`]/g, "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+function normalisasiKelasImport(teks: unknown): string {
+  return normalisasiNamaImport(teks).replace(/\s+/g, "");
+}
+
+type PemetaanImportNilai = {
+  kunci: string;
+  label: string;
+  mapel_id: number | null;
+};
+
+type BarisImportNilai = {
+  baris: number;
+  nama: string;
+  kelas_umum: string;
+  nilai: Record<string, unknown>;
+};
+
+function bacaKirimanImportNilai(body: JsonBody | null):
+  | {
+      periode: PeriodeRapor;
+      pemetaan: PemetaanImportNilai[];
+      baris: BarisImportNilai[];
+    }
+  | { error: string; status: 400 } {
+  const periode = periodeDariNilai(body?.tahun_ajaran, body?.semester);
+  if (!periode) return { error: PESAN_PERIODE, status: 400 };
+  if (
+    !Array.isArray(body?.pemetaan) ||
+    body.pemetaan.length === 0 ||
+    body.pemetaan.length > MAKS_KOLOM_IMPORT_NILAI
+  ) {
+    return { error: "Pemetaan kolom nilai tidak valid.", status: 400 };
+  }
+  const pemetaan: PemetaanImportNilai[] = [];
+  const kunciTerlihat = new Set<string>();
+  const mapelTerlihat = new Set<number>();
+  for (const item of body.pemetaan as JsonBody[]) {
+    const kunci = typeof item?.kunci === "string" ? item.kunci.trim() : "";
+    const label =
+      typeof item?.label === "string" ? item.label.trim().slice(0, 80) : "";
+    const mapelId =
+      item?.mapel_id === null || item?.mapel_id === undefined
+        ? null
+        : Number(item.mapel_id);
+    if (!kunci || kunciTerlihat.has(kunci) || !label) {
+      return { error: "Pemetaan kolom nilai tidak valid.", status: 400 };
+    }
+    if (mapelId !== null && (!Number.isInteger(mapelId) || mapelId <= 0)) {
+      return { error: `Mapel untuk kolom ${label} tidak valid.`, status: 400 };
+    }
+    if (mapelId !== null && mapelTerlihat.has(mapelId)) {
+      return {
+        error:
+          "Satu mapel dipilih untuk dua kolom Excel. Pilih mapel yang berbeda atau lewati salah satu kolom.",
+        status: 400,
+      };
+    }
+    kunciTerlihat.add(kunci);
+    if (mapelId !== null) mapelTerlihat.add(mapelId);
+    pemetaan.push({ kunci, label, mapel_id: mapelId });
+  }
+  if (mapelTerlihat.size === 0) {
+    return {
+      error: "Pilih minimal satu kolom nilai yang dipetakan ke mapel.",
+      status: 400,
+    };
+  }
+  if (
+    !Array.isArray(body?.baris) ||
+    body.baris.length === 0 ||
+    body.baris.length > MAKS_BARIS_IMPORT_NILAI
+  ) {
+    return {
+      error: `Baris nilai tidak valid atau lebih dari ${MAKS_BARIS_IMPORT_NILAI}.`,
+      status: 400,
+    };
+  }
+  const baris: BarisImportNilai[] = [];
+  for (const item of body.baris as JsonBody[]) {
+    const nama = typeof item?.nama === "string" ? item.nama.trim() : "";
+    if (!nama || nama.length > 160) continue;
+    baris.push({
+      baris: Number.isInteger(Number(item?.baris)) ? Number(item.baris) : 0,
+      nama,
+      kelas_umum:
+        typeof item?.kelas_umum === "string"
+          ? item.kelas_umum.trim().slice(0, 40)
+          : "",
+      nilai:
+        item?.nilai && typeof item.nilai === "object"
+          ? (item.nilai as Record<string, unknown>)
+          : {},
+    });
+  }
+  if (baris.length === 0) {
+    return { error: "Tidak ada baris siswa yang dapat dibaca.", status: 400 };
+  }
+  return { periode, pemetaan, baris };
+}
+
+type SiswaImportNilai = {
+  id: number;
+  nama: string;
+  kelas_id: number | null;
+  kelas_umum_nama: string | null;
+  aktif: number;
+};
+
+async function analisisImportNilaiRaporSementara(
+  db: D1Database,
+  periode: PeriodeRapor,
+  pemetaan: PemetaanImportNilai[],
+  barisInput: BarisImportNilai[],
+) {
+  if (!(await kelasUmumSiap(db))) {
+    return { error: PESAN_SQL_0005, status: 503 as const };
+  }
+  if (!(await saklarBobotSiap(db))) {
+    return {
+      error:
+        "Import nilai belum siap. Jalankan dulu isi file migrations/0009_saklar_bobot.sql sekali di D1 Console, lalu muat ulang halaman ini.",
+      status: 503 as const,
+    };
+  }
+  const mapelIds = pemetaan
+    .map((item) => item.mapel_id)
+    .filter((id): id is number => id !== null);
+  const [siswaResult, mapelResult, pengaturanRapor, pengaturanSementara] =
+    await Promise.all([
+      db
+        .prepare(
+          `SELECT s.id, s.nama, s.kelas_id, s.aktif,
+                  ku.nama AS kelas_umum_nama
+           FROM siswa s
+           LEFT JOIN kelas_umum ku ON ku.id = s.kelas_umum_id`,
+        )
+        .all<SiswaImportNilai>(),
+      db
+        .prepare(
+          `SELECT id, nama, aktif FROM mapel
+           WHERE id IN (${mapelIds.map(() => "?").join(",")})`,
+        )
+        .bind(...mapelIds)
+        .all<{ id: number; nama: string; aktif: number }>(),
+      ambilPengaturanRapor(db, periode),
+      ambilPengaturanRaporSementara(db),
+    ]);
+  const mapelPerId = new Map(
+    (mapelResult.results ?? []).map((row) => [row.id, row]),
+  );
+  for (const item of pemetaan) {
+    if (item.mapel_id !== null && !mapelPerId.has(item.mapel_id)) {
+      return {
+        error: `Mapel untuk kolom ${item.label} tidak ditemukan. Muat ulang halaman lalu coba lagi.`,
+        status: 400 as const,
+      };
+    }
+  }
+  const peringatan: string[] = [];
+  if (pengaturanRapor.pakai_bobot) {
+    peringatan.push(
+      `Saklar bobot periode ${periode.tahun_ajaran} semester ${periode.semester} sedang HIDUP. Nilai dari Excel tetap disimpan sebagai nilai akhir langsung, tetapi cetakan rapor memakai bobot Harian : Ujian (${pengaturanRapor.bobot_harian}:${pengaturanRapor.bobot_ujian}) sehingga nilai ini belum tampil di cetakan sampai saklar bobot dimatikan di menu Rapor > Pengaturan periode ini.`,
+    );
+  }
+  for (const item of pemetaan) {
+    if (item.mapel_id === null) continue;
+    const mapel = mapelPerId.get(item.mapel_id)!;
+    const matiDiKeduaSet =
+      pengaturanSementara.mapel_nonaktif_ids.includes(mapel.id) &&
+      pengaturanSementara.mapel_non_muqim_nonaktif_ids.includes(mapel.id);
+    if (mapel.aktif !== 1) {
+      peringatan.push(
+        `Mapel ${mapel.nama} sedang tidak aktif; nilainya tetap disimpan dan tampil di menu Rapor lama, tetapi tidak tampil di cetakan Rapor Sementara.`,
+      );
+    } else if (matiDiKeduaSet) {
+      peringatan.push(
+        `Saklar mapel ${mapel.nama} mati di kedua set (Umum dan Khusus Non Muqim); nilainya tetap disimpan dan tampil di menu Rapor lama, tetapi tidak tampil di cetakan Rapor Sementara sampai saklarnya dihidupkan minimal pada satu set di tab Cetak Rapor.`,
+      );
+    }
+  }
+
+  const siswaPerNama = new Map<string, SiswaImportNilai[]>();
+  for (const siswa of siswaResult.results ?? []) {
+    const kunci = normalisasiNamaImport(siswa.nama);
+    const daftar = siswaPerNama.get(kunci) ?? [];
+    daftar.push(siswa);
+    siswaPerNama.set(kunci, daftar);
+  }
+
+  // Nama+kelas yang sama muncul lebih dari sekali di file: ambigu,
+  // seluruh barisnya dilaporkan dan tidak ada yang disimpan.
+  const hitungKunciFile = new Map<string, number>();
+  for (const baris of barisInput) {
+    const kunci = `${normalisasiNamaImport(baris.nama)}|${normalisasiKelasImport(baris.kelas_umum)}`;
+    hitungKunciFile.set(kunci, (hitungKunciFile.get(kunci) ?? 0) + 1);
+  }
+  const duplikatPerKunci = new Map<
+    string,
+    { nama: string; kelas_umum: string; baris: number[] }
+  >();
+
+  const tidakDitemukan: Array<{
+    baris: number;
+    nama: string;
+    kelas_umum: string;
+    pesan: string;
+  }> = [];
+  const kelasBeda: Array<{
+    baris: number;
+    nama: string;
+    kelas_umum: string;
+    kelas_aplikasi: string;
+  }> = [];
+  const nilaiBermasalah: Array<{
+    baris: number;
+    nama: string;
+    kelas_umum: string;
+    kolom: string;
+    nilai: string;
+    pesan: string;
+  }> = [];
+  const siap: Array<{
+    siswa_id: number;
+    mapel_id: number;
+    kelompok_id: number | null;
+    nilai: number;
+  }> = [];
+  const jumlahPerMapel = new Map<number, number>();
+  let siswaCocok = 0;
+  let nilaiKosong = 0;
+
+  for (const baris of barisInput) {
+    const kunciFile = `${normalisasiNamaImport(baris.nama)}|${normalisasiKelasImport(baris.kelas_umum)}`;
+    if ((hitungKunciFile.get(kunciFile) ?? 0) > 1) {
+      const catatan = duplikatPerKunci.get(kunciFile) ?? {
+        nama: baris.nama,
+        kelas_umum: baris.kelas_umum,
+        baris: [],
+      };
+      catatan.baris.push(baris.baris);
+      duplikatPerKunci.set(kunciFile, catatan);
+      continue;
+    }
+    const kandidat = siswaPerNama.get(normalisasiNamaImport(baris.nama)) ?? [];
+    const aktif = kandidat.filter((siswa) => siswa.aktif === 1);
+    const kelasFile = normalisasiKelasImport(baris.kelas_umum);
+    const persis = aktif.filter(
+      (siswa) =>
+        kelasFile !== "" &&
+        normalisasiKelasImport(siswa.kelas_umum_nama) === kelasFile,
+    );
+    if (persis.length > 1) {
+      const catatan = duplikatPerKunci.get(kunciFile) ?? {
+        nama: baris.nama,
+        kelas_umum: baris.kelas_umum,
+        baris: [],
+      };
+      catatan.baris.push(baris.baris);
+      duplikatPerKunci.set(kunciFile, catatan);
+      continue;
+    }
+    if (persis.length === 0) {
+      if (aktif.length > 0) {
+        kelasBeda.push({
+          baris: baris.baris,
+          nama: baris.nama,
+          kelas_umum: baris.kelas_umum,
+          kelas_aplikasi: [
+            ...new Set(aktif.map((siswa) => siswa.kelas_umum_nama ?? "—")),
+          ].join(", "),
+        });
+      } else {
+        tidakDitemukan.push({
+          baris: baris.baris,
+          nama: baris.nama,
+          kelas_umum: baris.kelas_umum,
+          pesan:
+            kandidat.length > 0
+              ? "Nama ada di aplikasi tetapi siswanya tidak aktif."
+              : "Nama tidak ditemukan di Data Siswa.",
+        });
+      }
+      continue;
+    }
+    const siswa = persis[0];
+    siswaCocok += 1;
+    for (const item of pemetaan) {
+      if (item.mapel_id === null) continue;
+      const mentah = baris.nilai[item.kunci];
+      if (
+        mentah === null ||
+        mentah === undefined ||
+        (typeof mentah === "string" && mentah.trim() === "")
+      ) {
+        nilaiKosong += 1;
+        continue;
+      }
+      const teks =
+        typeof mentah === "number" ? String(mentah) : String(mentah).trim();
+      const angka = /^-?\d+([.,]\d+)?$/.test(teks)
+        ? Number(teks.replace(",", "."))
+        : NaN;
+      if (!Number.isFinite(angka) || angka < 0 || angka > 100) {
+        nilaiBermasalah.push({
+          baris: baris.baris,
+          nama: baris.nama,
+          kelas_umum: baris.kelas_umum,
+          kolom: item.label,
+          nilai: teks.slice(0, 40),
+          pesan: Number.isFinite(angka)
+            ? "Nilai di luar 0–100."
+            : "Nilai bukan angka.",
+        });
+        continue;
+      }
+      siap.push({
+        siswa_id: siswa.id,
+        mapel_id: item.mapel_id,
+        kelompok_id: siswa.kelas_id ?? null,
+        nilai: bulatkanSatuDesimal(angka),
+      });
+      jumlahPerMapel.set(
+        item.mapel_id,
+        (jumlahPerMapel.get(item.mapel_id) ?? 0) + 1,
+      );
+    }
+  }
+
+  const duplikat = [...duplikatPerKunci.values()];
+  return {
+    periode,
+    pakai_bobot: pengaturanRapor.pakai_bobot,
+    peringatan,
+    ringkasan: {
+      baris_terbaca: barisInput.length,
+      siswa_cocok: siswaCocok,
+      nilai_akan_disimpan: siap.length,
+      nilai_kosong_dilewati: nilaiKosong,
+      tidak_ditemukan: tidakDitemukan.length,
+      kelas_beda: kelasBeda.length,
+      duplikat: duplikat.reduce((total, item) => total + item.baris.length, 0),
+      nilai_bermasalah: nilaiBermasalah.length,
+    },
+    per_mapel: pemetaan
+      .filter((item) => item.mapel_id !== null)
+      .map((item) => ({
+        kolom: item.label,
+        mapel_id: item.mapel_id,
+        mapel_nama: mapelPerId.get(item.mapel_id!)?.nama ?? "",
+        jumlah: jumlahPerMapel.get(item.mapel_id!) ?? 0,
+      })),
+    tidak_ditemukan: tidakDitemukan,
+    kelas_beda: kelasBeda,
+    duplikat,
+    nilai_bermasalah: nilaiBermasalah,
+    siap,
+  };
+}
+
+async function tanganiImportNilaiRaporSementara(
+  c: Context<{ Bindings: Env; Variables: Variables }>,
+  eksekusi: boolean,
+) {
+  const body = await readJson(c);
+  const kiriman = bacaKirimanImportNilai(body);
+  if ("error" in kiriman) {
+    return c.json({ ok: false, message: kiriman.error }, kiriman.status);
+  }
+  const hasil = await analisisImportNilaiRaporSementara(
+    c.env.DB,
+    kiriman.periode,
+    kiriman.pemetaan,
+    kiriman.baris,
+  );
+  if ("error" in hasil) {
+    return c.json({ ok: false, message: hasil.error }, hasil.status);
+  }
+  const { siap, ...publik } = hasil;
+  if (!eksekusi) {
+    return c.json({ ok: true, ...publik });
+  }
+  // Hanya nilai_akhir yang ditulis/diperbarui; kolom lain (Harian,
+  // Ujian, deskripsi, kelompok_id baris lama) tidak disentuh sama
+  // sekali oleh ON CONFLICT ini. Baris baru memakai kelompok utama
+  // siswa sebagai kelompok_id.
+  const pernyataan = siap.map((item) =>
+    c.env.DB.prepare(
+      `INSERT INTO rapor_nilai
+         (siswa_id, mapel_id, kelompok_id, tahun_ajaran, semester, nilai_akhir)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (siswa_id, mapel_id, tahun_ajaran, semester) DO UPDATE SET
+         nilai_akhir = excluded.nilai_akhir,
+         updated_at = datetime('now')`,
+    ).bind(
+      item.siswa_id,
+      item.mapel_id,
+      item.kelompok_id,
+      kiriman.periode.tahun_ajaran,
+      kiriman.periode.semester,
+      item.nilai,
+    ),
+  );
+  for (let i = 0; i < pernyataan.length; i += 100) {
+    await c.env.DB.batch(pernyataan.slice(i, i + 100));
+  }
+  return c.json({
+    ok: true,
+    ...publik,
+    tersimpan: siap.length,
+    message: `${siap.length} nilai tersimpan untuk ${hasil.ringkasan.siswa_cocok} siswa pada periode ${kiriman.periode.tahun_ajaran} semester ${kiriman.periode.semester}. Nilai kosong dilewati dan nilai lama tidak dihapus.`,
+  });
+}
+
+// Gerbang import sama dengan Input Nilai menu ini (saklar menu Rapor
+// Sementara) ditambah saklar fitur import_excel; semua peran yang masuk
+// boleh import, sama seperti menginput nilai manual.
+app.post(
+  "/api/rapor-sementara/import-nilai/pratinjau",
+  requireAuth,
+  requireMenuRaporSementara,
+  requireRaporSiap(),
+  requireFitur("import_excel", "import Excel"),
+  (c) => tanganiImportNilaiRaporSementara(c, false),
+);
+
+app.post(
+  "/api/rapor-sementara/import-nilai",
+  requireAuth,
+  requireMenuRaporSementara,
+  requireRaporSiap(),
+  requireFitur("import_excel", "import Excel"),
+  (c) => tanganiImportNilaiRaporSementara(c, true),
+);
+
 app.all("/api/*", (c) =>
   c.json({ ok: false, message: "Alamat API tidak ditemukan." }, 404),
 );

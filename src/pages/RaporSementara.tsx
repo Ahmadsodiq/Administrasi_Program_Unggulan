@@ -4,6 +4,7 @@ import type {
   BarisNilaiRapor,
   DataCetakRaporSementara,
   DataNilaiRaporSementara,
+  HasilImportNilaiRaporSementara,
   PengaturanPublik,
   PilihanRaporSementara,
   Saklar,
@@ -11,6 +12,8 @@ import type {
   Siswa,
   User,
 } from "../lib/api";
+import { bacaFileNilaiExcel } from "../lib/excel";
+import type { FileNilaiExcel } from "../lib/excel";
 import {
   LOGO_KOP_URL,
   PesanError,
@@ -194,6 +197,484 @@ function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
 
 type IsianNilaiSementara = { harian: string; ujian: string; akhir: string };
 
+// Tebakan awal pemetaan kolom Excel ke mapel aplikasi dari kemiripan
+// nama, termasuk ejaan yang biasa dipakai di daftar nilai ASAS:
+// AMTSILATI ~ Amtsilaty, AL-QUR'AN ~ Tartilul Qur'an, B. ARAB ~
+// Intensif Bahasa Arab, B. INGGRIS ~ Intensif Bahasa Inggris. Tebakan
+// selalu bisa diubah pengguna lewat dropdown sebelum pratinjau.
+function normalisasiNamaMapel(teks: string): string {
+  return teks
+    .replace(/['’`]/g, "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+function skorKemiripanMapel(label: string, namaMapel: string): number {
+  const a = normalisasiNamaMapel(label);
+  const b = normalisasiNamaMapel(namaMapel);
+  if (!a || !b) return 0;
+  if (a === b) return 100;
+  const kelompokSinonim: string[][] = [
+    ["AMTSILAT"],
+    ["QURAN", "TARTIL"],
+    ["ARAB"],
+    ["INGGRIS", "ENGLISH"],
+  ];
+  for (const kelompok of kelompokSinonim) {
+    const labelCocok = kelompok.some((kata) => a.includes(kata));
+    const mapelCocok = kelompok.some((kata) => b.includes(kata));
+    if (labelCocok && mapelCocok) return 90;
+  }
+  if (b.includes(a) || a.includes(b)) return 80;
+  const tokenA = new Set(a.split(" "));
+  const tokenB = new Set(b.split(" "));
+  const sama = [...tokenA].filter((token) => tokenB.has(token)).length;
+  return sama === 0 ? 0 : Math.round((sama / Math.max(tokenA.size, tokenB.size)) * 60);
+}
+
+function tebakPemetaanImport(
+  kolom: FileNilaiExcel["kolom"],
+  mapelAktif: PilihanRaporSementara["mapel"],
+): Record<string, string> {
+  const pasangan: Array<{ kunci: string; mapelId: number; skor: number }> = [];
+  for (const item of kolom) {
+    for (const mapel of mapelAktif) {
+      const skor = skorKemiripanMapel(item.label, mapel.nama);
+      if (skor >= 50) pasangan.push({ kunci: item.kunci, mapelId: mapel.id, skor });
+    }
+  }
+  pasangan.sort((x, y) => y.skor - x.skor);
+  const hasil: Record<string, string> = {};
+  const mapelTerpakai = new Set<number>();
+  for (const item of kolom) hasil[item.kunci] = "";
+  for (const pasanganItem of pasangan) {
+    if (hasil[pasanganItem.kunci] || mapelTerpakai.has(pasanganItem.mapelId)) {
+      continue;
+    }
+    hasil[pasanganItem.kunci] = String(pasanganItem.mapelId);
+    mapelTerpakai.add(pasanganItem.mapelId);
+  }
+  return hasil;
+}
+
+function DaftarMasalahImport({
+  judul,
+  baris,
+}: {
+  judul: string;
+  baris: string[];
+}) {
+  if (baris.length === 0) return null;
+  return (
+    <details className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+      <summary className="cursor-pointer text-sm font-semibold text-amber-900">
+        {judul} ({baris.length})
+      </summary>
+      <ul className="mt-2 max-h-56 space-y-1 overflow-y-auto text-sm leading-6 text-amber-900">
+        {baris.map((teks, indeks) => (
+          <li key={indeks}>{teks}</li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+// Import nilai dari Excel (mis. daftar nilai ASAS): file dibaca di
+// browser, kolom nilai dipetakan ke mapel, server memberi pratinjau
+// pencocokan nama siswa + kelas umum sebelum apa pun disimpan. Nilai
+// ditulis sebagai nilai akhir langsung periode terpilih; nilai kosong
+// dilewati dan tidak menghapus nilai lama.
+function KartuImportNilaiSementara({
+  pilihan,
+  periodeQuery,
+  importExcelAktif,
+  onError,
+  onSukses,
+  onSelesaiImport,
+}: {
+  pilihan: PilihanRaporSementara;
+  periodeQuery: string;
+  importExcelAktif: boolean;
+  onError: (pesan: string) => void;
+  onSukses: (pesan: string) => void;
+  onSelesaiImport: () => void;
+}) {
+  const [namaFile, setNamaFile] = useState("");
+  const [fileNilai, setFileNilai] = useState<FileNilaiExcel | null>(null);
+  const [pemetaan, setPemetaan] = useState<Record<string, string>>({});
+  const [hasil, setHasil] = useState<{
+    jenis: "pratinjau" | "selesai";
+    data: HasilImportNilaiRaporSementara;
+  } | null>(null);
+  const [sibuk, setSibuk] = useState<"" | "baca" | "pratinjau" | "import">("");
+
+  const mapelAktif = pilihan.mapel.filter((item) => item.aktif);
+  const paramsPeriode = new URLSearchParams(periodeQuery);
+  const labelPeriode = `${paramsPeriode.get("tahun_ajaran") ?? ""} semester ${
+    paramsPeriode.get("semester") === "genap" ? "Genap" : "Ganjil"
+  }`;
+  const adaPemetaan = Object.values(pemetaan).some((nilai) => nilai !== "");
+
+  // Pratinjau lama tidak berlaku lagi bila periode diganti.
+  useEffect(() => {
+    setHasil(null);
+  }, [periodeQuery]);
+
+  async function pilihFile(file: File | undefined) {
+    if (!file || sibuk) return;
+    if (file.size > 5 * 1024 * 1024) {
+      onError("File Excel lebih dari 5 MB. Periksa kembali file-nya.");
+      return;
+    }
+    setSibuk("baca");
+    onError("");
+    onSukses("");
+    setHasil(null);
+    try {
+      const terbaca = await bacaFileNilaiExcel(file);
+      setNamaFile(file.name);
+      setFileNilai(terbaca);
+      setPemetaan(tebakPemetaanImport(terbaca.kolom, mapelAktif));
+    } catch (err) {
+      setNamaFile("");
+      setFileNilai(null);
+      setPemetaan({});
+      onError(err instanceof Error ? err.message : "File Excel gagal dibaca.");
+    } finally {
+      setSibuk("");
+    }
+  }
+
+  function muatanImport() {
+    if (!fileNilai) return null;
+    return {
+      tahun_ajaran: paramsPeriode.get("tahun_ajaran"),
+      semester: paramsPeriode.get("semester"),
+      pemetaan: fileNilai.kolom.map((kolom) => ({
+        kunci: kolom.kunci,
+        label: kolom.label,
+        mapel_id: pemetaan[kolom.kunci] ? Number(pemetaan[kolom.kunci]) : null,
+      })),
+      baris: fileNilai.baris,
+    };
+  }
+
+  async function pratinjau() {
+    const muatan = muatanImport();
+    if (!muatan || sibuk) return;
+    setSibuk("pratinjau");
+    onError("");
+    onSukses("");
+    try {
+      const data = await api<HasilImportNilaiRaporSementara>(
+        "/api/rapor-sementara/import-nilai/pratinjau",
+        { method: "POST", body: JSON.stringify(muatan) },
+      );
+      setHasil({ jenis: "pratinjau", data });
+    } catch (err) {
+      setHasil(null);
+      onError(err instanceof Error ? err.message : "Pratinjau import gagal.");
+    } finally {
+      setSibuk("");
+    }
+  }
+
+  async function jalankanImport() {
+    const muatan = muatanImport();
+    if (!muatan || !hasil || hasil.jenis !== "pratinjau" || sibuk) return;
+    const jumlah = hasil.data.ringkasan.nilai_akan_disimpan;
+    if (jumlah === 0) {
+      onError("Tidak ada nilai yang akan disimpan. Periksa pemetaan kolom dan daftar masalah pada pratinjau.");
+      return;
+    }
+    if (
+      !window.confirm(
+        `Simpan ${jumlah} nilai dari file ini ke periode ${labelPeriode}? Nilai kosong dilewati dan tidak menghapus nilai lama.`,
+      )
+    ) {
+      return;
+    }
+    setSibuk("import");
+    onError("");
+    onSukses("");
+    try {
+      const data = await api<HasilImportNilaiRaporSementara>(
+        "/api/rapor-sementara/import-nilai",
+        { method: "POST", body: JSON.stringify(muatan) },
+      );
+      setHasil({ jenis: "selesai", data });
+      onSukses(
+        data.message ??
+          `${data.tersimpan ?? jumlah} nilai tersimpan. Nilai yang sama tampil di menu Rapor dan langsung dipakai cetakan sementara.`,
+      );
+      onSelesaiImport();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Import nilai gagal.");
+    } finally {
+      setSibuk("");
+    }
+  }
+
+  const ringkasan = hasil?.data.ringkasan;
+
+  return (
+    <section className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-5">
+      <h4 className="text-sm font-bold text-gray-900">Import Nilai dari Excel</h4>
+      <p className="mt-1 text-sm leading-6 text-gray-600">
+        Untuk daftar nilai yang sudah matang, misalnya nilai ASAS: pilih
+        file Excel-nya, periksa pemetaan kolom ke mapel, lihat pratinjau
+        pencocokan nama siswa dan kelas umum, baru simpan. Nilai masuk ke
+        periode <strong className="text-gray-900">{labelPeriode}</strong>{" "}
+        sebagai nilai akhir langsung. Nilai kosong di Excel dilewati dan
+        tidak menghapus nilai lama; kolom JILID pada daftar Amtsilati
+        diabaikan.
+      </p>
+      {pilihan.pakai_bobot ? (
+        <p className="mt-3 rounded-xl bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
+          Saklar bobot periode ini sedang <strong>hidup</strong>. Nilai
+          import tetap disimpan sebagai nilai akhir langsung, tetapi
+          cetakan rapor memakai bobot Harian : Ujian sehingga nilai ini
+          belum tampil di cetakan sampai saklar bobot dimatikan di menu
+          Rapor &gt; Pengaturan periode ini.
+        </p>
+      ) : null}
+      {!importExcelAktif ? (
+        <p className="mt-3 rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-600">
+          Fitur import Excel sedang dimatikan di Pengaturan. Hubungi admin
+          untuk mengaktifkannya; input nilai manual di bawah tetap bisa
+          dipakai.
+        </p>
+      ) : (
+        <>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <label
+              className={`${tombolKedua} inline-flex min-h-11 cursor-pointer items-center ${
+                sibuk ? "pointer-events-none opacity-60" : ""
+              }`}
+            >
+              {sibuk === "baca" ? "Membaca file..." : "Pilih file Excel nilai"}
+              <input
+                type="file"
+                accept=".xlsx,.xls"
+                className="hidden"
+                disabled={Boolean(sibuk)}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  void pilihFile(file);
+                }}
+              />
+            </label>
+            {namaFile && fileNilai ? (
+              <span className="text-sm text-gray-600">
+                <strong className="text-gray-900">{namaFile}</strong> —{" "}
+                {fileNilai.baris.length} baris siswa, {fileNilai.kolom.length}{" "}
+                kolom nilai terbaca.
+              </span>
+            ) : null}
+          </div>
+
+          {fileNilai ? (
+            <>
+              <h5 className="mt-4 text-sm font-bold text-gray-900">
+                Pemetaan kolom Excel ke mapel
+              </h5>
+              <div className="mt-2 space-y-2">
+                {fileNilai.kolom.map((kolom) => {
+                  const terpilih = pemetaan[kolom.kunci] ?? "";
+                  const mapelTerpilih = mapelAktif.find(
+                    (item) => String(item.id) === terpilih,
+                  );
+                  const terpakaiDiLain = new Set(
+                    Object.entries(pemetaan)
+                      .filter(([kunci, nilai]) => kunci !== kolom.kunci && nilai)
+                      .map(([, nilai]) => nilai),
+                  );
+                  return (
+                    <div
+                      key={kolom.kunci}
+                      className="grid items-center gap-2 rounded-xl border border-gray-200 px-3 py-2.5 sm:grid-cols-[1fr_auto_1fr]"
+                    >
+                      <span className="text-sm font-semibold text-gray-900">
+                        {kolom.label}
+                      </span>
+                      <span className="hidden text-gray-400 sm:block">→</span>
+                      <div>
+                        <select
+                          className={inputClass}
+                          value={terpilih}
+                          aria-label={`Mapel untuk kolom ${kolom.label}`}
+                          onChange={(event) => {
+                            setPemetaan((lama) => ({
+                              ...lama,
+                              [kolom.kunci]: event.target.value,
+                            }));
+                            setHasil(null);
+                          }}
+                        >
+                          <option value="">Lewati kolom ini</option>
+                          {mapelAktif.map((item) => (
+                            <option
+                              key={item.id}
+                              value={item.id}
+                              disabled={terpakaiDiLain.has(String(item.id))}
+                            >
+                              {item.nama}
+                              {!item.tampil_sementara
+                                ? " (saklar sementara mati)"
+                                : ""}
+                            </option>
+                          ))}
+                        </select>
+                        {mapelTerpilih && !mapelTerpilih.tampil_sementara ? (
+                          <p className="mt-1 text-xs leading-5 text-amber-700">
+                            Saklar mapel ini mati di kedua set, jadi nilainya
+                            tersimpan tetapi tidak tampil di cetakan Rapor
+                            Sementara sampai saklarnya dihidupkan di tab
+                            Cetak Rapor.
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {mapelAktif.length === 0 ? (
+                <p className="mt-2 rounded-xl bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
+                  Belum ada mata pelajaran aktif. Tambahkan dulu mapelnya di
+                  menu Kelompok &amp; Mapel, lalu pilih file ini lagi.
+                </p>
+              ) : null}
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className={`${tombolKedua} min-h-11`}
+                  disabled={!adaPemetaan || Boolean(sibuk)}
+                  onClick={pratinjau}
+                >
+                  {sibuk === "pratinjau" ? "Memeriksa..." : "Lihat pratinjau"}
+                </button>
+                {hasil?.jenis === "pratinjau" ? (
+                  <button
+                    type="button"
+                    className={`${tombolUtama} min-h-11`}
+                    disabled={
+                      Boolean(sibuk) ||
+                      hasil.data.ringkasan.nilai_akan_disimpan === 0
+                    }
+                    onClick={jalankanImport}
+                  >
+                    {sibuk === "import"
+                      ? "Menyimpan..."
+                      : `Simpan ${hasil.data.ringkasan.nilai_akan_disimpan} nilai`}
+                  </button>
+                ) : null}
+              </div>
+            </>
+          ) : null}
+
+          {hasil && ringkasan ? (
+            <div className="mt-4">
+              <h5 className="text-sm font-bold text-gray-900">
+                {hasil.jenis === "pratinjau"
+                  ? "Pratinjau sebelum simpan"
+                  : "Hasil import"}
+              </h5>
+              <div className="mt-2 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+                {[
+                  ["Baris terbaca", ringkasan.baris_terbaca],
+                  ["Siswa cocok", ringkasan.siswa_cocok],
+                  [
+                    hasil.jenis === "pratinjau"
+                      ? "Nilai akan disimpan"
+                      : "Nilai tersimpan",
+                    hasil.jenis === "pratinjau"
+                      ? ringkasan.nilai_akan_disimpan
+                      : (hasil.data.tersimpan ?? ringkasan.nilai_akan_disimpan),
+                  ],
+                  ["Nilai kosong dilewati", ringkasan.nilai_kosong_dilewati],
+                ].map(([label, jumlah]) => (
+                  <div
+                    key={String(label)}
+                    className="rounded-xl bg-gray-50 px-3 py-2.5"
+                  >
+                    <span className="block text-lg font-bold text-gray-900">
+                      {jumlah}
+                    </span>
+                    <span className="text-gray-600">{label}</span>
+                  </div>
+                ))}
+              </div>
+              {hasil.data.per_mapel.length > 0 ? (
+                <ul className="mt-2 space-y-1 text-sm leading-6 text-gray-600">
+                  {hasil.data.per_mapel.map((item) => (
+                    <li key={item.mapel_id}>
+                      Kolom <strong className="text-gray-900">{item.kolom}</strong>{" "}
+                      → {item.mapel_nama}:{" "}
+                      <strong className="text-gray-900">{item.jumlah}</strong>{" "}
+                      nilai
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {hasil.data.peringatan.map((teks, indeks) => (
+                <p
+                  key={indeks}
+                  className="mt-2 rounded-xl bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900"
+                >
+                  {teks}
+                </p>
+              ))}
+              <DaftarMasalahImport
+                judul="Nama tidak ditemukan — tidak disimpan"
+                baris={hasil.data.tidak_ditemukan.map(
+                  (item) =>
+                    `Baris ${item.baris}: ${item.nama} (${item.kelas_umum || "kelas kosong"}) — ${item.pesan}`,
+                )}
+              />
+              <DaftarMasalahImport
+                judul="Nama cocok tetapi kelas umum beda — tidak disimpan"
+                baris={hasil.data.kelas_beda.map(
+                  (item) =>
+                    `Baris ${item.baris}: ${item.nama} — di Excel kelas ${item.kelas_umum || "(kosong)"}, di aplikasi kelas ${item.kelas_aplikasi}. Perbaiki kelasnya di Excel atau di Data Siswa, lalu import lagi.`,
+                )}
+              />
+              <DaftarMasalahImport
+                judul="Nama dan kelas dobel di file — tidak disimpan"
+                baris={hasil.data.duplikat.map(
+                  (item) =>
+                    `${item.nama} (${item.kelas_umum || "kelas kosong"}) muncul di baris ${item.baris.join(", ")}. Sisakan satu baris saja lalu import lagi.`,
+                )}
+              />
+              <DaftarMasalahImport
+                judul="Nilai bermasalah — nilai ini saja yang tidak disimpan"
+                baris={hasil.data.nilai_bermasalah.map(
+                  (item) =>
+                    `Baris ${item.baris}: ${item.nama} (${item.kelas_umum}), kolom ${item.kolom} berisi "${item.nilai}" — ${item.pesan}`,
+                )}
+              />
+              {hasil.jenis === "pratinjau" &&
+              ringkasan.nilai_akan_disimpan > 0 ? (
+                <p className="mt-2 text-sm leading-6 text-gray-600">
+                  Periksa daftar masalah di atas. Bila sudah benar, ketuk{" "}
+                  <strong className="text-gray-900">
+                    Simpan {ringkasan.nilai_akan_disimpan} nilai
+                  </strong>
+                  . Baris bermasalah tidak ikut tersimpan dan bisa
+                  diperbaiki lalu diimport ulang — import ulang memperbarui
+                  nilai yang sama, tidak menggandakan.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+        </>
+      )}
+    </section>
+  );
+}
+
 // Tab Input Nilai: datanya satu sumber dengan menu Rapor lama, jadi nilai
 // yang diisi di sini langsung tampil di Rapor lama dan di cetakan
 // sementara. Deskripsi tidak diisi di sini dan tidak pernah terhapus oleh
@@ -201,11 +682,13 @@ type IsianNilaiSementara = { harian: string; ujian: string; akhir: string };
 function TabInputNilaiSementara({
   pilihan,
   periodeQuery,
+  importExcelAktif,
   onError,
   onSukses,
 }: {
   pilihan: PilihanRaporSementara;
   periodeQuery: string;
+  importExcelAktif: boolean;
   onError: (pesan: string) => void;
   onSukses: (pesan: string) => void;
 }) {
@@ -402,7 +885,19 @@ function TabInputNilaiSementara({
     "w-16 rounded-lg border border-gray-300 bg-white px-2 py-2 text-center text-base text-gray-900 outline-none transition focus:border-yellow-500 focus:ring-2 focus:ring-yellow-100";
 
   return (
+    <div className="space-y-4">
+      <KartuImportNilaiSementara
+        pilihan={pilihan}
+        periodeQuery={periodeQuery}
+        importExcelAktif={importExcelAktif}
+        onError={onError}
+        onSukses={onSukses}
+        onSelesaiImport={() => void muat()}
+      />
     <section className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-5">
+      <h4 className="mb-3 text-sm font-bold text-gray-900">
+        Input Nilai Manual per Kelas Umum
+      </h4>
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <label className={labelClass}>Kelas Umum</label>
@@ -631,6 +1126,7 @@ function TabInputNilaiSementara({
         </>
       )}
     </section>
+    </div>
   );
 }
 
@@ -934,7 +1430,8 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
         <p className="mt-1 text-sm leading-6 text-gray-600">
           Cetak Pencapaian Kompetensi Peserta Didik Program Unggulan dengan
           format KKM, nilai angka dan huruf, serta keterangan Tuntas/Tidak
-          Tuntas. Nilai bisa diinput langsung di tab{" "}
+          Tuntas. Nilai bisa diimport dari Excel (mis. daftar nilai ASAS)
+          atau diinput langsung di tab{" "}
           <strong>Input Nilai</strong> di bawah — datanya satu sumber dengan
           menu Rapor, jadi tampil juga di sana
           {pilihan && !pilihan.pakai_bobot
@@ -1022,6 +1519,7 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
             <TabInputNilaiSementara
               pilihan={pilihan}
               periodeQuery={periodeTerapkan || periodeQuery}
+              importExcelAktif={saklar.fitur.import_excel}
               onError={setError}
               onSukses={setSukses}
             />

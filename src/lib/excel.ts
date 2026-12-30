@@ -568,3 +568,167 @@ export async function bacaFileExcel(file: File): Promise<BarisExcel[]> {
   }
   return hasil;
 }
+
+// ===== Baca file Excel nilai untuk Import Nilai Rapor Sementara =====
+// Dua format diterima:
+// 1. Format daftar nilai ASAS Ahmad: header dua baris, misalnya
+//    NO | Nama Siswa | Kelas Umum | AMTSILATI | (kosong) | AL-QUR'AN | ...
+//    dengan subheader JILID | NILAI di bawah AMTSILATI. Kolom JILID
+//    diabaikan, kolom NILAI memakai nama mapel pada header di atasnya.
+// 2. Format sederhana satu baris header:
+//    Nama Siswa | Kelas Umum | <nama mapel> | <nama mapel> | ...
+// Nilai kosong dikembalikan null (dilewati server, tidak menghapus nilai
+// lama); nilai teks seperti "80 (Tilawati)" diteruskan apa adanya agar
+// dilaporkan server sebagai nilai bermasalah, bukan ditebak di sini.
+
+export type KolomNilaiExcel = { kunci: string; label: string };
+
+export type BarisNilaiExcel = {
+  baris: number;
+  nama: string;
+  kelas_umum: string;
+  nilai: Record<string, string | number | null>;
+};
+
+export type FileNilaiExcel = {
+  kolom: KolomNilaiExcel[];
+  baris: BarisNilaiExcel[];
+};
+
+function normalisasiJudulKolom(teks: string): string {
+  return teks
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+export async function bacaFileNilaiExcel(file: File): Promise<FileNilaiExcel> {
+  const XLSX = await muatXlsx();
+  const data = await file.arrayBuffer();
+  const buku = XLSX.read(data, { type: "array", cellDates: true });
+  const namaLembar =
+    buku.SheetNames.find((nama) => nama.trim().toLowerCase() !== "petunjuk") ??
+    buku.SheetNames[0];
+  if (!namaLembar) throw new Error("File Excel tidak memiliki lembar data.");
+  const lembar = buku.Sheets[namaLembar];
+  const tabel = XLSX.utils.sheet_to_json<unknown[]>(lembar, {
+    header: 1,
+    defval: "",
+    raw: true,
+  });
+  if (tabel.length < 2) {
+    throw new Error("File Excel hanya berisi judul kolom, belum ada baris data.");
+  }
+  const teksSel = (baris: unknown[] | undefined, kolom: number): string =>
+    nilaiKeTeks(baris?.[kolom]).trim();
+  const header = tabel[0] as unknown[];
+  const jumlahKolom = Math.max(
+    header.length,
+    ...tabel.slice(0, 5).map((baris) => (baris as unknown[]).length),
+  );
+  let kolomNama = -1;
+  let kolomKelas = -1;
+  for (let kolom = 0; kolom < jumlahKolom; kolom += 1) {
+    const judul = normalisasiJudulKolom(teksSel(header, kolom));
+    if (kolomNama < 0 && judul.includes("NAMA")) kolomNama = kolom;
+    if (
+      kolomKelas < 0 &&
+      (judul === "KELAS UMUM" || judul === "KELAS" || judul.startsWith("KELAS "))
+    ) {
+      kolomKelas = kolom;
+    }
+  }
+  if (kolomNama < 0) {
+    throw new Error(
+      "Kolom Nama Siswa tidak ditemukan. File harus mempunyai kolom Nama Siswa dan Kelas Umum, lalu kolom nilai tiap mapel.",
+    );
+  }
+  if (kolomKelas < 0) {
+    throw new Error(
+      "Kolom Kelas Umum tidak ditemukan. File harus mempunyai kolom Nama Siswa dan Kelas Umum, lalu kolom nilai tiap mapel.",
+    );
+  }
+  // Header dua baris dikenali bila baris kedua kosong pada kolom nama
+  // dan kelas, tetapi mempunyai subheader (mis. JILID/NILAI).
+  const barisKedua = tabel[1] as unknown[];
+  const adaSubheader = barisKedua.some(
+    (sel, kolom) =>
+      kolom !== kolomNama && kolom !== kolomKelas && teksSel(barisKedua, kolom),
+  );
+  const headerDuaBaris =
+    !teksSel(barisKedua, kolomNama) &&
+    !teksSel(barisKedua, kolomKelas) &&
+    adaSubheader;
+  const barisDataMulai = headerDuaBaris ? 2 : 1;
+
+  const kolomNilai: Array<KolomNilaiExcel & { indeks: number }> = [];
+  let headerTerakhir = "";
+  for (let kolom = 0; kolom < jumlahKolom; kolom += 1) {
+    const judulAtas = teksSel(header, kolom);
+    if (judulAtas) headerTerakhir = judulAtas;
+    if (kolom === kolomNama || kolom === kolomKelas) continue;
+    const judul = normalisasiJudulKolom(judulAtas);
+    if (["NO", "NOMOR", "NIS", "NISN", "NO INDUK"].includes(judul)) continue;
+    let label = "";
+    if (headerDuaBaris) {
+      const sub = teksSel(barisKedua, kolom);
+      const subNormal = normalisasiJudulKolom(sub);
+      if (subNormal === "JILID") continue;
+      if (subNormal === "NILAI") label = headerTerakhir;
+      else if (judulAtas && !sub) label = judulAtas;
+      else if (!judulAtas && sub) label = sub;
+      else if (judulAtas && sub) label = `${judulAtas} ${sub}`;
+    } else {
+      label = judulAtas;
+    }
+    if (!label) continue;
+    kolomNilai.push({
+      kunci: `kolom_${kolom}`,
+      label: label.slice(0, 80),
+      indeks: kolom,
+    });
+  }
+  if (kolomNilai.length === 0) {
+    throw new Error(
+      "Kolom nilai mapel tidak ditemukan. Sesudah kolom Nama Siswa dan Kelas Umum harus ada kolom nilai tiap mapel.",
+    );
+  }
+  if (kolomNilai.length > 20) {
+    throw new Error("Kolom nilai lebih dari 20. Periksa kembali file Excel-nya.");
+  }
+
+  const baris: BarisNilaiExcel[] = [];
+  for (let i = barisDataMulai; i < tabel.length; i += 1) {
+    const barisMentah = tabel[i] as unknown[];
+    const nama = teksSel(barisMentah, kolomNama);
+    if (!nama) continue;
+    const nilai: Record<string, string | number | null> = {};
+    for (const kolom of kolomNilai) {
+      const sel = barisMentah[kolom.indeks];
+      if (sel === null || sel === undefined || String(sel).trim() === "") {
+        nilai[kolom.kunci] = null;
+      } else if (typeof sel === "number") {
+        nilai[kolom.kunci] = sel;
+      } else {
+        nilai[kolom.kunci] = String(sel).trim();
+      }
+    }
+    baris.push({
+      baris: i + 1,
+      nama,
+      kelas_umum: teksSel(barisMentah, kolomKelas),
+      nilai,
+    });
+  }
+  if (baris.length === 0) {
+    throw new Error("Tidak ada baris siswa yang dapat dibaca dari file ini.");
+  }
+  if (baris.length > 1000) {
+    throw new Error("Data lebih dari 1000 baris. Bagi file menjadi beberapa bagian.");
+  }
+  return {
+    kolom: kolomNilai.map(({ kunci, label }) => ({ kunci, label })),
+    baris,
+  };
+}

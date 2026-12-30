@@ -538,6 +538,55 @@ export type DataCetakRaporSementara = {
   total: number;
 };
 
+// Import Excel nilai Rapor Sementara: file dibaca di browser, kolom
+// nilai dipetakan ke mapel, server mencocokkan nama siswa + kelas umum
+// dan menulis nilai akhir langsung periode terpilih.
+export type HasilImportNilaiRaporSementara = {
+  ok: boolean;
+  periode: { tahun_ajaran: string; semester: SemesterRapor };
+  pakai_bobot: boolean;
+  peringatan: string[];
+  ringkasan: {
+    baris_terbaca: number;
+    siswa_cocok: number;
+    nilai_akan_disimpan: number;
+    nilai_kosong_dilewati: number;
+    tidak_ditemukan: number;
+    kelas_beda: number;
+    duplikat: number;
+    nilai_bermasalah: number;
+  };
+  per_mapel: Array<{
+    kolom: string;
+    mapel_id: number;
+    mapel_nama: string;
+    jumlah: number;
+  }>;
+  tidak_ditemukan: Array<{
+    baris: number;
+    nama: string;
+    kelas_umum: string;
+    pesan: string;
+  }>;
+  kelas_beda: Array<{
+    baris: number;
+    nama: string;
+    kelas_umum: string;
+    kelas_aplikasi: string;
+  }>;
+  duplikat: Array<{ nama: string; kelas_umum: string; baris: number[] }>;
+  nilai_bermasalah: Array<{
+    baris: number;
+    nama: string;
+    kelas_umum: string;
+    kolom: string;
+    nilai: string;
+    pesan: string;
+  }>;
+  tersimpan?: number;
+  message?: string;
+};
+
 export type Paginasi = {
   total: number;
   halaman: number;
