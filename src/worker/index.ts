@@ -7133,6 +7133,12 @@ type PemetaanImportNilai = {
   // khusus anak non muqim), baris lain masuk mapel_id (Amtsilaty).
   ada_jilid: boolean;
   mapel_fiqih_id: number | null;
+  // Kolom nilai tersendiri FIQIH JUNIOR (format ASAS terbaru). Bila
+  // kolom ini ada, jalur label JILID lama dinonaktifkan: mapel_fiqih_id
+  // pada kolom berpasangan JILID diabaikan agar tidak bentrok/duplikat,
+  // dan baris yang masih berlabel Fiqih Junior nilainya di kolom
+  // Amtsilati ditahan (tidak masuk Amtsilaty).
+  kolom_fiqih_junior: boolean;
 };
 
 type BarisImportNilai = {
@@ -7159,6 +7165,15 @@ function bacaKirimanImportNilai(body: JsonBody | null):
   ) {
     return { error: "Pemetaan kolom nilai tidak valid.", status: 400 };
   }
+  const adaKolomFiqihJunior = (body.pemetaan as JsonBody[]).some(
+    (item) =>
+      item?.kolom_fiqih_junior === true ||
+      ["FIQIH JUNIOR", "FIQH JUNIOR"].includes(
+        normalisasiNamaImport(
+          typeof item?.label === "string" ? item.label : "",
+        ),
+      ),
+  );
   const pemetaan: PemetaanImportNilai[] = [];
   const kunciTerlihat = new Set<string>();
   const mapelTerlihat = new Set<number>();
@@ -7170,11 +7185,17 @@ function bacaKirimanImportNilai(body: JsonBody | null):
       item?.mapel_id === null || item?.mapel_id === undefined
         ? null
         : Number(item.mapel_id);
-    const mapelFiqihId =
+    const mapelFiqihIdMentah =
       item?.mapel_fiqih_id === null || item?.mapel_fiqih_id === undefined
         ? null
         : Number(item.mapel_fiqih_id);
+    // File berkolom FIQIH JUNIOR tersendiri: jalur label JILID lama
+    // tidak dipakai lagi, jadi pilihan labelnya diabaikan sepenuhnya.
+    const mapelFiqihId = adaKolomFiqihJunior ? null : mapelFiqihIdMentah;
     const adaJilid = item?.ada_jilid === true;
+    const kolomFiqihJunior =
+      item?.kolom_fiqih_junior === true ||
+      ["FIQIH JUNIOR", "FIQH JUNIOR"].includes(normalisasiNamaImport(label));
     if (!kunci || kunciTerlihat.has(kunci) || !label) {
       return { error: "Pemetaan kolom nilai tidak valid.", status: 400 };
     }
@@ -7209,6 +7230,7 @@ function bacaKirimanImportNilai(body: JsonBody | null):
       mapel_id: mapelId,
       ada_jilid: adaJilid,
       mapel_fiqih_id: adaJilid ? mapelFiqihId : null,
+      kolom_fiqih_junior: kolomFiqihJunior,
     });
   }
   if (mapelTerlihat.size === 0) {
@@ -7333,7 +7355,9 @@ async function analisisImportNilaiRaporSementara(
     pemetaan.some((item) => item.ada_jilid && item.mapel_fiqih_id === null)
   ) {
     peringatan.push(
-      "File ini mempunyai baris berlabel Fiqih Junior (anak non muqim), tetapi mapel Fiqih Junior belum dipilih pada pemetaan kolom Amtsilati — kemungkinan mapel Fiqih Junior belum ditambahkan di menu Kelompok & Mapel. Nilai Fiqih Junior baris itu DITAHAN (tidak disimpan dan tidak dimasukkan ke Amtsilaty). Tambahkan mapel Fiqih Junior, pilih pada pemetaan, lalu import lagi; nilai lain tetap bisa disimpan sekarang.",
+      pemetaan.some((item) => item.kolom_fiqih_junior)
+        ? "File ini sudah mempunyai kolom FIQIH JUNIOR tersendiri, jadi nilai Fiqih Junior dibaca dari kolom itu. Baris yang kolom JILID-nya masih berlabel Fiqih Junior: nilai pada kolom Amtsilati baris itu DITAHAN (tidak dimasukkan ke Amtsilaty) — pindahkan nilai itu ke kolom FIQIH JUNIOR lalu import lagi; nilai lain tetap bisa disimpan sekarang."
+        : "File ini mempunyai baris berlabel Fiqih Junior (anak non muqim), tetapi mapel Fiqih Junior belum dipilih pada pemetaan kolom Amtsilati — kemungkinan mapel Fiqih Junior belum ditambahkan di menu Kelompok & Mapel. Nilai Fiqih Junior baris itu DITAHAN (tidak disimpan dan tidak dimasukkan ke Amtsilaty). Tambahkan mapel Fiqih Junior, pilih pada pemetaan, lalu import lagi; nilai lain tetap bisa disimpan sekarang.",
     );
   }
   for (const item of pemetaan) {

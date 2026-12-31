@@ -393,8 +393,15 @@ function KartuImportNilaiSementara({
         ["FIQIH JUNIOR", "FIQH JUNIOR"].includes(normalisasiNamaMapel(item.nama)),
       );
       const fiqihBaru: Record<string, string> = {};
+      // File berkolom FIQIH JUNIOR tersendiri: kolom itu dipetakan
+      // sebagai mapel sendiri (tebakan nama di atas), jalur label
+      // JILID lama tidak dipakai agar tidak bentrok/duplikat.
+      const adaKolomFiqih = terbaca.kolom.some(
+        (kolom) => kolom.kolom_fiqih_junior,
+      );
       for (const kolom of terbaca.kolom) {
-        if (kolom.ada_jilid) fiqihBaru[kolom.kunci] = mapelFiqih ? String(mapelFiqih.id) : "";
+        if (kolom.ada_jilid && !adaKolomFiqih)
+          fiqihBaru[kolom.kunci] = mapelFiqih ? String(mapelFiqih.id) : "";
       }
       setPemetaanFiqih(fiqihBaru);
     } catch (err) {
@@ -410,6 +417,9 @@ function KartuImportNilaiSementara({
 
   function muatanImport() {
     if (!fileNilai) return null;
+    const adaKolomFiqih = fileNilai.kolom.some(
+      (kolom) => kolom.kolom_fiqih_junior,
+    );
     return {
       tahun_ajaran: paramsPeriode.get("tahun_ajaran"),
       semester: paramsPeriode.get("semester"),
@@ -418,8 +428,9 @@ function KartuImportNilaiSementara({
         label: kolom.label,
         mapel_id: pemetaan[kolom.kunci] ? Number(pemetaan[kolom.kunci]) : null,
         ada_jilid: Boolean(kolom.ada_jilid),
+        kolom_fiqih_junior: Boolean(kolom.kolom_fiqih_junior),
         mapel_fiqih_id:
-          kolom.ada_jilid && pemetaanFiqih[kolom.kunci]
+          kolom.ada_jilid && !adaKolomFiqih && pemetaanFiqih[kolom.kunci]
             ? Number(pemetaanFiqih[kolom.kunci])
             : null,
       })),
@@ -484,6 +495,9 @@ function KartuImportNilaiSementara({
   }
 
   const ringkasan = hasil?.data.ringkasan;
+  const adaKolomFiqihJunior = Boolean(
+    fileNilai?.kolom.some((kolom) => kolom.kolom_fiqih_junior),
+  );
 
   return (
     <section className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-5">
@@ -494,10 +508,12 @@ function KartuImportNilaiSementara({
         pencocokan nama siswa dan kelas umum, baru simpan. Nilai masuk ke
         periode <strong className="text-gray-900">{labelPeriode}</strong>{" "}
         sebagai nilai akhir langsung. Nilai kosong di Excel dilewati dan
-        tidak menghapus nilai lama. Pada daftar Amtsilati, baris yang
-        kolom JILID-nya berlabel <strong>Fiqih Junior</strong> (anak non
-        muqim) nilainya masuk mapel Fiqih Junior, baris lain tetap
-        Amtsilaty; tanda &ldquo;-&rdquo; dianggap kosong.
+        tidak menghapus nilai lama. Kolom{" "}
+        <strong>FIQIH JUNIOR</strong> tersendiri dibaca sebagai mapel
+        Fiqih Junior anak non muqim; pada file lama tanpa kolom itu,
+        baris yang kolom JILID-nya berlabel <strong>Fiqih Junior</strong>{" "}
+        nilainya masuk mapel Fiqih Junior dan baris lain tetap Amtsilaty;
+        tanda &ldquo;-&rdquo; dianggap kosong.
       </p>
       {pilihan.pakai_bobot ? (
         <p className="mt-3 rounded-xl bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
@@ -604,7 +620,24 @@ function KartuImportNilaiSementara({
                             Cetak Rapor.
                           </p>
                         ) : null}
-                        {kolom.ada_jilid ? (
+                        {kolom.kolom_fiqih_junior ? (
+                          <p className="mt-1 text-xs leading-5 text-gray-500">
+                            Kolom khusus nilai Fiqih Junior anak non muqim
+                            — dipetakan sebagai mapel sendiri, tidak masuk
+                            Amtsilaty.
+                            {!terpilih
+                              ? " Bila mapel Fiqih Junior belum ada, tambahkan dulu di menu Kelompok & Mapel lalu pilih di sini, atau kolom ini dilewati."
+                              : ""}
+                          </p>
+                        ) : null}
+                        {kolom.ada_jilid && adaKolomFiqihJunior ? (
+                          <p className="mt-1 text-xs leading-5 text-gray-500">
+                            File ini sudah punya kolom FIQIH JUNIOR
+                            tersendiri, jadi label JILID tidak dipakai
+                            lagi untuk Fiqih Junior.
+                          </p>
+                        ) : null}
+                        {kolom.ada_jilid && !adaKolomFiqihJunior ? (
                           <div className="mt-2">
                             <label
                               className="text-xs font-semibold text-gray-700"
@@ -764,10 +797,10 @@ function KartuImportNilaiSementara({
                 )}
               />
               <DaftarMasalahImport
-                judul="Nilai Fiqih Junior ditahan — mapel Fiqih Junior belum dipilih"
+                judul="Nilai Fiqih Junior ditahan — tidak dimasukkan ke Amtsilaty"
                 baris={(hasil.data.fiqih_ditahan ?? []).map(
                   (item) =>
-                    `Baris ${item.baris}: ${item.nama} (${item.kelas_umum}), nilai Fiqih Junior ${item.nilai} — tambahkan/pilih mapel Fiqih Junior pada pemetaan lalu import lagi. Nilai ini tidak dimasukkan ke Amtsilaty.`,
+                    `Baris ${item.baris}: ${item.nama} (${item.kelas_umum}), nilai Fiqih Junior ${item.nilai} — tambahkan/pilih mapel Fiqih Junior pada pemetaan, atau pindahkan nilai ini ke kolom FIQIH JUNIOR, lalu import lagi. Nilai ini tidak dimasukkan ke Amtsilaty.`,
                 )}
               />
               <DaftarMasalahImport

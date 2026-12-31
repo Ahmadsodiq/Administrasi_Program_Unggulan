@@ -573,9 +573,11 @@ export async function bacaFileExcel(file: File): Promise<BarisExcel[]> {
 // Dua format diterima:
 // 1. Format daftar nilai ASAS Ahmad: header dua baris, misalnya
 //    NO | Nama Siswa | Kelas Umum | AMTSILATI | (kosong) | AL-QUR'AN | ...
-//    dengan subheader JILID | NILAI di bawah AMTSILATI. Kolom JILID diteruskan per baris
-//    (label "Fiqih Junior" = nilai Fiqih Junior anak non muqim),
-//    kolom NILAI memakai nama mapel pada header di atasnya.
+//    dengan subheader JILID | NILAI di bawah AMTSILATI dan kolom
+//    tersendiri FIQIH JUNIOR untuk nilai anak non muqim. Kolom JILID
+//    diteruskan per baris untuk file lama (label "Fiqih Junior" = nilai
+//    Fiqih Junior anak non muqim), kolom NILAI memakai nama mapel pada
+//    header di atasnya.
 // 2. Format sederhana satu baris header:
 //    Nama Siswa | Kelas Umum | <nama mapel> | <nama mapel> | ...
 // Nilai kosong dikembalikan null (dilewati server, tidak menghapus nilai
@@ -589,6 +591,10 @@ export type KolomNilaiExcel = {
   // (daftar Amtsilati): baris berlabel "Fiqih Junior" pada kolom JILID
   // nilainya adalah nilai Fiqih Junior anak non muqim, bukan Amtsilati.
   ada_jilid?: boolean;
+  // Kolom nilai tersendiri berjudul FIQIH JUNIOR (format ASAS terbaru):
+  // dipetakan sebagai kolom mapel sendiri, dan jalur label JILID lama
+  // dinonaktifkan supaya tidak bentrok/duplikat.
+  kolom_fiqih_junior?: boolean;
 };
 
 export type BarisNilaiExcel = {
@@ -703,6 +709,9 @@ export async function bacaFileNilaiExcel(file: File): Promise<FileNilaiExcel> {
       label: label.slice(0, 80),
       indeks: kolom,
       ada_jilid: kolomJilid >= 0 && kolom === kolomJilid + 1,
+      kolom_fiqih_junior: ["FIQIH JUNIOR", "FIQH JUNIOR"].includes(
+        normalisasiJudulKolom(label),
+      ),
     });
   }
   if (kolomNilai.length === 0) {
@@ -745,10 +754,11 @@ export async function bacaFileNilaiExcel(file: File): Promise<FileNilaiExcel> {
     throw new Error("Data lebih dari 1000 baris. Bagi file menjadi beberapa bagian.");
   }
   return {
-    kolom: kolomNilai.map(({ kunci, label, ada_jilid }) => ({
+    kolom: kolomNilai.map(({ kunci, label, ada_jilid, kolom_fiqih_junior }) => ({
       kunci,
       label,
       ada_jilid,
+      kolom_fiqih_junior,
     })),
     baris,
   };
