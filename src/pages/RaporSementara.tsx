@@ -80,7 +80,7 @@ function cetakDokumenRaporSementara(data: DataCetakRaporSementara) {
                 (nilai, urut) => `<tr>
                   <td class="tengah">${urut + 1}</td>
                   <td>${escapeHtml(nilai.mapel_nama)}</td>
-                  <td class="tengah">${formatAngka(data.kkm)}</td>
+                  <td class="tengah">${formatAngka(nilai.kkm ?? data.kkm)}</td>
                   <td class="tengah">${formatAngka(nilai.angka)}</td>
                   <td>${escapeHtml(nilai.huruf)}</td>
                   <td>${escapeHtml(nilai.keterangan)}</td>
@@ -1084,7 +1084,8 @@ function TabInputNilaiSementara({
             sesuai nilai yang sudah matang/fix.
           </>
         )}{" "}
-        KKM {formatAngka(kkm)}: nilai mencapai KKM berpenanda Tuntas, di
+        KKM mapel ini {formatAngka(kkm)} (diatur per mapel di kartu Saklar
+        Mapel tab Cetak Rapor): nilai mencapai KKM berpenanda Tuntas, di
         bawahnya Tidak Tuntas, kosong berarti belum dipelajari — sama seperti
         cetakannya. Deskripsi tetap diisi di menu Rapor dan tidak terhapus
         oleh simpan di sini.
@@ -1260,15 +1261,21 @@ function BagianSaklarMapel({
   keterangan,
   mapelAktif,
   mapelMati,
+  kkmPerMapel,
   bolehAtur,
   onUbah,
+  onUbahKkm,
 }: {
   judul: string;
   keterangan: string;
   mapelAktif: PilihanRaporSementara["mapel"];
   mapelMati: number[];
+  // Satu KKM per mapel untuk kedua set; kotak yang sama tampil di set
+  // mana pun mapel itu saklarnya hidup, isinya selalu sama.
+  kkmPerMapel: Record<number, string>;
   bolehAtur: boolean;
   onUbah: (mati: number[]) => void;
+  onUbahKkm: (mapelId: number, nilai: string) => void;
 }) {
   const jumlahTampil = mapelAktif.filter(
     (item) => !mapelMati.includes(item.id),
@@ -1292,9 +1299,12 @@ function BagianSaklarMapel({
           {mapelAktif.map((item) => {
             const hidup = !mapelMati.includes(item.id);
             return (
-              <li key={item.id} className="flex items-center gap-3 px-4 py-2.5">
+              <li
+                key={item.id}
+                className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2.5 sm:px-4"
+              >
                 <span
-                  className={`min-w-0 flex-1 truncate text-sm ${
+                  className={`min-w-0 flex-1 basis-32 truncate text-sm ${
                     hidup
                       ? "font-medium text-gray-900"
                       : "text-gray-400 line-through"
@@ -1302,8 +1312,21 @@ function BagianSaklarMapel({
                 >
                   {item.nama}
                 </span>
+                {hidup ? (
+                  <label className="flex shrink-0 items-center gap-1.5 text-xs font-semibold text-gray-600">
+                    KKM
+                    <input
+                      className="w-16 rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-center text-base text-gray-900 outline-none transition focus:border-yellow-500 focus:ring-2 focus:ring-yellow-100 disabled:opacity-50"
+                      inputMode="decimal"
+                      value={kkmPerMapel[item.id] ?? String(item.kkm)}
+                      onChange={(event) => onUbahKkm(item.id, event.target.value)}
+                      disabled={!bolehAtur}
+                      aria-label={`KKM ${item.nama} (set ${judul})`}
+                    />
+                  </label>
+                ) : null}
                 <span
-                  className={`text-xs font-semibold ${
+                  className={`hidden text-xs font-semibold sm:inline ${
                     hidup ? "text-green-700" : "text-gray-400"
                   }`}
                 >
@@ -1360,6 +1383,7 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
   const [kontakKop, setKontakKop] = useState("");
   const [mapelMati, setMapelMati] = useState<number[]>([]);
   const [mapelMatiNonMuqim, setMapelMatiNonMuqim] = useState<number[]>([]);
+  const [kkmPerMapel, setKkmPerMapel] = useState<Record<number, string>>({});
   const [sumber, setSumber] = useState<Sumber>("kelas_umum");
   const [id, setId] = useState<number | null>(null);
   const [cari, setCari] = useState("");
@@ -1391,6 +1415,11 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
     setKontakKop(data.pengaturan.kontak_kop);
     setMapelMati(data.pengaturan.mapel_nonaktif_ids);
     setMapelMatiNonMuqim(data.pengaturan.mapel_non_muqim_nonaktif_ids);
+    setKkmPerMapel(
+      Object.fromEntries(
+        data.mapel.filter((item) => item.aktif).map((item) => [item.id, String(item.kkm)]),
+      ),
+    );
     return data;
   }
 
@@ -1437,6 +1466,18 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
 
   async function simpanPengaturan() {
     if (menyimpan) return;
+    for (const item of pilihan?.mapel ?? []) {
+      if (!item.aktif) continue;
+      const hidupDiSatuSet =
+        !mapelMati.includes(item.id) || !mapelMatiNonMuqim.includes(item.id);
+      if (!hidupDiSatuSet) continue;
+      const teks = (kkmPerMapel[item.id] ?? "").trim();
+      const angka = Number(teks.replace(",", "."));
+      if (teks === "" || !Number.isFinite(angka) || angka < 0 || angka > 100) {
+        setError(`KKM ${item.nama} harus angka antara 0 sampai 100.`);
+        return;
+      }
+    }
     setMenyimpan(true);
     setError("");
     setSukses("");
@@ -1453,6 +1494,12 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
           mapel_saklar_ids: (pilihan?.mapel ?? [])
             .filter((item) => item.aktif)
             .map((item) => item.id),
+          kkm_per_mapel: Object.fromEntries(
+            Object.entries(kkmPerMapel).map(([id, nilai]) => [
+              id,
+              nilai.trim(),
+            ]),
+          ),
           kkm: kkm.trim(),
           tanggal_diberikan: tanggal,
           alamat_kop: alamatKop.trim(),
@@ -1465,6 +1512,16 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
       setKontakKop(data.pengaturan.kontak_kop);
       setMapelMati(data.pengaturan.mapel_nonaktif_ids);
       setMapelMatiNonMuqim(data.pengaturan.mapel_non_muqim_nonaktif_ids);
+      setKkmPerMapel((lama) =>
+        Object.fromEntries(
+          Object.keys(lama).map((id) => [
+            id,
+            String(
+              data.pengaturan.kkm_per_mapel[id] ?? data.pengaturan.kkm,
+            ),
+          ]),
+        ),
+      );
       setPilihan((lama) =>
         lama
           ? {
@@ -1482,6 +1539,9 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
                   tampil_umum: tampilUmum,
                   tampil_non_muqim: tampilNonMuqim,
                   tampil_sementara: tampilUmum || tampilNonMuqim,
+                  kkm:
+                    data.pengaturan.kkm_per_mapel[String(item.id)] ??
+                    data.pengaturan.kkm,
                 };
               }),
             }
@@ -1538,7 +1598,15 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
   const samaDaftar = (a: number[], b: number[]) =>
     JSON.stringify([...a].sort((x, y) => x - y)) ===
     JSON.stringify([...b].sort((x, y) => x - y));
+  const kkmKotor = (pilihan?.mapel ?? []).some(
+    (item) =>
+      item.aktif &&
+      (!mapelMati.includes(item.id) ||
+        !mapelMatiNonMuqim.includes(item.id)) &&
+      (kkmPerMapel[item.id] ?? String(item.kkm)).trim() !== String(item.kkm),
+  );
   const saklarKotor =
+    kkmKotor ||
     !samaDaftar(mapelMati, pilihan?.pengaturan.mapel_nonaktif_ids ?? []) ||
     !samaDaftar(
       mapelMatiNonMuqim,
@@ -1652,12 +1720,12 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
             <>
           <section className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-5">
             <h4 className="text-sm font-bold text-gray-900">
-              KKM, tanggal, dan kop cetakan
+              KKM bawaan, tanggal, dan kop cetakan
             </h4>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
               <div>
                 <label className={labelClass} htmlFor="rapor-sementara-kkm">
-                  KKM (semua mata pelajaran)
+                  KKM bawaan mapel baru
                 </label>
                 <input
                   id="rapor-sementara-kkm"
@@ -1708,7 +1776,10 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
               </div>
             </div>
             <p className="mt-3 text-sm leading-6 text-gray-600">
-              Tanda tangan Wali Kelas memakai nama wali kelas umum tiap siswa
+              KKM tiap mata pelajaran diatur sendiri-sendiri di kartu Saklar
+              Mapel di bawah; angka di sini hanya bawaan untuk mapel yang
+              belum diatur KKM-nya (termasuk mapel baru). Tanda tangan Wali
+              Kelas memakai nama wali kelas umum tiap siswa
               (menu Kelas), dan Kepala Madrasah memakai nama dari Rapor &gt;
               Pengaturan periode ini
               {pilihan.nama_kepala ? ` (${pilihan.nama_kepala})` : ""}, diberikan
@@ -1746,7 +1817,12 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
               set Umum dan hidup di set Khusus Non Muqim, sedangkan
               Amtsilaty dan Intensif Bahasa Arab mati di set Non Muqim —
               anak non muqim hanya Fiqih Junior, B. Inggris, dan
-              Al-Qur'an. Saklar yang sudah kamu atur tidak diubah.
+              Al-Qur'an. Saklar yang sudah kamu atur tidak diubah. Mapel
+              yang saklarnya hidup punya kotak <strong>KKM</strong> sendiri
+              di sampingnya — satu mapel satu KKM untuk kedua set, jadi
+              kotak di set Umum dan set Khusus Non Muqim isinya sama.
+              Cetakan dan penanda Tuntas mengikuti KKM mapel itu; tombol
+              simpan di bawah menyimpan saklar sekalian KKM-nya.
               {!bolehAtur
                 ? " Saklar ini hanya dapat diubah admin/pengelola."
                 : ""}
@@ -1756,16 +1832,24 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
               keterangan="Untuk siswa muqim."
               mapelAktif={mapelAktif}
               mapelMati={mapelMati}
+              kkmPerMapel={kkmPerMapel}
               bolehAtur={bolehAtur}
               onUbah={setMapelMati}
+              onUbahKkm={(mapelId, nilai) =>
+                setKkmPerMapel((lama) => ({ ...lama, [mapelId]: nilai }))
+              }
             />
             <BagianSaklarMapel
               judul="Khusus Non Muqim"
               keterangan="Untuk siswa Non Muqim."
               mapelAktif={mapelAktif}
               mapelMati={mapelMatiNonMuqim}
+              kkmPerMapel={kkmPerMapel}
               bolehAtur={bolehAtur}
               onUbah={setMapelMatiNonMuqim}
+              onUbahKkm={(mapelId, nilai) =>
+                setKkmPerMapel((lama) => ({ ...lama, [mapelId]: nilai }))
+              }
             />
             {bolehAtur ? (
               <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -1779,7 +1863,7 @@ export default function RaporSementara({ user, pengaturan, saklar }: Props) {
                 </button>
                 {saklarKotor ? (
                   <span className="text-sm font-semibold text-amber-700">
-                    Saklar belum disimpan
+                    Saklar/KKM belum disimpan
                   </span>
                 ) : null}
               </div>

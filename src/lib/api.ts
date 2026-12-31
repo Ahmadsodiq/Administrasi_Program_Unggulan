@@ -464,7 +464,10 @@ export type DataCetakRapor = {
 };
 
 export type PengaturanRaporSementara = {
+  // KKM umum: bawaan untuk mapel yang belum diatur KKM-nya sendiri.
   kkm: number;
+  // KKM per mapel (mapel_id -> KKM); mapel tanpa entri memakai kkm umum.
+  kkm_per_mapel: Record<string, number>;
   // Id mapel yang saklar tampilnya di Rapor Sementara dimatikan pada
   // set Umum (siswa muqim) dan set Khusus Non Muqim (siswa non muqim);
   // kosong = semua mapel aktif tampil pada set itu.
@@ -487,6 +490,8 @@ export type PilihanRaporSementara = {
     tampil_non_muqim: boolean;
     // Gabungan kedua set: hidup di minimal satu set.
     tampil_sementara: boolean;
+    // KKM efektif mapel ini.
+    kkm: number;
   }>;
   kelas_umum: Array<{ id: number; nama: string }>;
   kelas_umum_siap: boolean;
@@ -513,6 +518,7 @@ export type DataNilaiRaporSementara = {
 export type NilaiRaporSementara = {
   mapel_id: number;
   mapel_nama: string;
+  kkm: number;
   angka: number;
   huruf: string;
   keterangan: string;

@@ -5622,7 +5622,12 @@ async function balasNilaiRapor(
       mapel: { id: mapel.id, nama: mapel.nama },
       pengaturan,
       ...(sementara
-        ? { kkm: (await ambilPengaturanRaporSementara(c.env.DB)).kkm }
+        ? {
+            kkm: kkmMapelSementara(
+              await ambilPengaturanRaporSementara(c.env.DB),
+              mapelId,
+            ),
+          }
         : {}),
       baris,
       total: baris.length,
@@ -6431,7 +6436,13 @@ const ALAMAT_KOP_BAWAAN =
 const NAMA_KEPALA_BAWAAN = "Hj. Ilmi Mufidah, S.Pd.I";
 
 type PengaturanRaporSementara = {
+  // KKM umum lama: kini hanya bawaan untuk mapel yang belum diatur
+  // KKM-nya sendiri (termasuk mapel baru).
   kkm: number;
+  // KKM per mapel (mapel_id -> KKM), satu KKM untuk kedua set saklar
+  // (Umum dan Khusus Non Muqim). Mapel yang tidak ada di sini memakai
+  // KKM umum di atas.
+  kkm_per_mapel: Record<string, number>;
   // Dua set saklar "Tampil di Rapor Sementara": set Umum untuk siswa
   // muqim (kunci lama rapor_sementara_mapel_nonaktif, artinya tidak
   // berubah) dan set Khusus Non Muqim untuk siswa non muqim (kunci
@@ -6458,6 +6469,31 @@ async function ambilPengaturanRaporSementara(
     Number.isFinite(kkmMentah) && kkmMentah >= 0 && kkmMentah <= 100
       ? kkmMentah
       : KKM_BAWAAN_RAPOR_SEMENTARA;
+  const kkmPerMapel: Record<string, number> = {};
+  try {
+    const parsed = JSON.parse(
+      pengaturan.rapor_sementara_kkm_per_mapel ?? "{}",
+    ) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const [idMentah, nilaiMentah] of Object.entries(
+        parsed as Record<string, unknown>,
+      )) {
+        const id = Number(idMentah);
+        const nilai = Number(nilaiMentah);
+        if (
+          Number.isInteger(id) &&
+          id > 0 &&
+          Number.isFinite(nilai) &&
+          nilai >= 0 &&
+          nilai <= 100
+        ) {
+          kkmPerMapel[String(id)] = nilai;
+        }
+      }
+    }
+  } catch {
+    // Data rusak: abaikan, semua mapel memakai KKM umum.
+  }
   const tanggalTersimpan =
     pengaturan.rapor_sementara_tanggal &&
     tanggalValid(pengaturan.rapor_sementara_tanggal)
@@ -6539,6 +6575,7 @@ async function ambilPengaturanRaporSementara(
   }
   return {
     kkm,
+    kkm_per_mapel: kkmPerMapel,
     mapel_nonaktif_ids: mapelNonaktifIds,
     mapel_non_muqim_nonaktif_ids: mapelNonMuqimNonaktifIds,
     tanggal_tersimpan: tanggalTersimpan,
@@ -6547,6 +6584,15 @@ async function ambilPengaturanRaporSementara(
       pengaturan.rapor_sementara_alamat_kop ?? ALAMAT_KOP_BAWAAN,
     kontak_kop: pengaturan.rapor_sementara_kontak_kop ?? "",
   };
+}
+
+// KKM efektif satu mapel: KKM per mapel bila sudah diatur, selain itu
+// KKM umum tersimpan (bawaan mapel baru, awalnya 78).
+function kkmMapelSementara(
+  pengaturan: PengaturanRaporSementara,
+  mapelId: number,
+): number {
+  return pengaturan.kkm_per_mapel[String(mapelId)] ?? pengaturan.kkm;
 }
 
 const SATUAN_TERBILANG = [
@@ -6679,6 +6725,9 @@ app.get(
           // Gabungan kedua set: mapel yang hidup di minimal satu set
           // bisa dipilih di Input Nilai.
           tampil_sementara: tampilUmum || tampilNonMuqim,
+          // KKM efektif mapel ini (per mapel bila diatur, selain itu
+          // KKM umum sebagai bawaan).
+          kkm: kkmMapelSementara(pengaturanSementara, row.id),
         };
       }),
       kelas_umum: kelasUmum.results ?? [],
@@ -6731,6 +6780,51 @@ app.put(
         400,
       );
     }
+    // KKM per mapel hanya diubah bila kiriman memuatnya, supaya simpan
+    // KKM/kop lama tidak menghapus KKM per mapel yang sudah diatur.
+    let kkmPerMapelBaru: Record<string, number> | null = null;
+    if (body?.kkm_per_mapel !== undefined) {
+      const mentah = body.kkm_per_mapel;
+      if (!mentah || typeof mentah !== "object" || Array.isArray(mentah)) {
+        return c.json(
+          { ok: false, message: "KKM per mata pelajaran tidak valid." },
+          400,
+        );
+      }
+      const entri = Object.entries(mentah as Record<string, unknown>);
+      if (entri.length > 500) {
+        return c.json(
+          { ok: false, message: "KKM per mata pelajaran tidak valid." },
+          400,
+        );
+      }
+      kkmPerMapelBaru = {};
+      for (const [idMentah, nilaiMentah] of entri) {
+        const id = Number(idMentah);
+        const nilai =
+          typeof nilaiMentah === "number"
+            ? nilaiMentah
+            : typeof nilaiMentah === "string" && nilaiMentah.trim() !== ""
+              ? Number(nilaiMentah.replace(",", "."))
+              : NaN;
+        if (!Number.isInteger(id) || id <= 0) {
+          return c.json(
+            { ok: false, message: "KKM per mata pelajaran tidak valid." },
+            400,
+          );
+        }
+        if (!Number.isFinite(nilai) || nilai < 0 || nilai > 100) {
+          return c.json(
+            {
+              ok: false,
+              message: "KKM tiap mata pelajaran harus angka antara 0 sampai 100.",
+            },
+            400,
+          );
+        }
+        kkmPerMapelBaru[String(id)] = nilai;
+      }
+    }
     // Saklar mapel hanya diubah bila kiriman memuat daftarnya, supaya
     // simpan KKM/kop lama tidak menghidupkan lagi mapel yang dimatikan
     // pada set Umum maupun set Khusus Non Muqim.
@@ -6773,6 +6867,13 @@ app.put(
         c.env.DB,
         "rapor_sementara_saklar_diatur_ids",
         JSON.stringify(ids),
+      );
+    }
+    if (kkmPerMapelBaru !== null) {
+      await upsertPengaturan(
+        c.env.DB,
+        "rapor_sementara_kkm_per_mapel",
+        JSON.stringify(kkmPerMapelBaru),
       );
     }
     await upsertPengaturan(c.env.DB, "rapor_sementara_kkm", String(kkm));
@@ -6957,15 +7058,17 @@ app.get(
           ? nilaiAkhirRapor(tersimpan, pengaturanRapor)
           : null;
         const angka = akhir ?? 0;
+        const kkmMapel = kkmMapelSementara(pengaturanSementara, mapel.id);
         return {
           mapel_id: mapel.id,
           mapel_nama: mapel.nama,
+          kkm: kkmMapel,
           angka,
           huruf: terbilangNilai(angka),
           keterangan:
             angka <= 0
               ? "Mapel ini belum dipelajari"
-              : angka >= pengaturanSementara.kkm
+              : angka >= kkmMapel
                 ? "Tuntas"
                 : "Tidak Tuntas",
         };
